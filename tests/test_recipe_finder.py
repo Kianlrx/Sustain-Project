@@ -326,7 +326,8 @@ class FindRecipePageTests(unittest.TestCase):
         "fdcId": 1, "description": "Lentils, raw",
         "foodNutrients": [{"nutrientId": 1008, "value": 352}, {"nutrientId": 1003, "value": 25}],
     }])
-    def test_no_match_makes_an_ai_recipe_by_itself(self, _usda, generate, _filters):
+    @patch("services.recipe_verifier.preference_parser.ask_model", side_effect=AIServiceError("no AI in tests"))
+    def test_no_match_makes_an_ai_recipe_by_itself(self, _match, _usda, generate, _filters):
         # the test recipes have 30g protein, far from this meal's 45g budget, so nothing matches
         self.search_for("lentils")
         generate.assert_called_once()

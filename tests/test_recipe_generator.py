@@ -115,6 +115,8 @@ class GenerateTests(unittest.TestCase):
         body = json.loads(urlopen.call_args.args[0].data)
         self.assertIn("Never use: Peanuts, mushroom", body["messages"][1]["content"])
         self.assertEqual(body["response_format"]["json_schema"]["schema"], recipe_generator.RECIPE_SCHEMA)
+        # a long recipe must not be cut off at Groq's default length
+        self.assertEqual(body["max_completion_tokens"], recipe_generator.MAX_TOKENS)
 
     def test_tries_again_when_a_rule_is_broken(self, urlopen, sleep):
         bad = model_recipe(ingredients=[{"quantity": "2", "name": "eggs", "grams": 50, "usda_name": "eggs"}])

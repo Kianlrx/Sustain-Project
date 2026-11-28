@@ -11,6 +11,7 @@ from services import preference_parser, recipe_finder, recipe_search
 from services.preference_parser import AIServiceError
 
 TIMEOUT_SECONDS = 30  # a whole recipe takes longer to write than search filters
+MAX_TOKENS = 4096  # room for a long ingredient list without the answer being cut off
 MIN_STEPS = 2  # a recipe in fewer steps is missing its method
 MAX_ATTEMPTS = 3  # try again if an answer is broken or breaks the user's allergens or diets
 
@@ -26,8 +27,8 @@ Return every one of these fields:
   - quantity: an exact amount, e.g. "150 g", "1 tbsp", "2".
   - name: the ingredient name without the quantity.
   - grams: the weight of that quantity in grams, e.g. 1 tbsp olive oil is 13.5.
-  - usda_name: how the USDA FoodData Central database names it, e.g. "Chickpeas, canned, drained",
-    "Oil, olive, salad or cooking", "Spices, cumin seed", "Salt, table", "Onions, raw".
+  - usda_name: 1 to 3 plain words to search the USDA food database for it, the food first and then its form,
+    e.g. "chickpeas canned", "olive oil", "cumin", "tomatoes raw", "quinoa cooked". No brands or cutting words.
 - instructions: every step from start to serving, one short step per item, usually 4 to 8 steps."""
 
 # The user's constraints go into the {slots} of this template (SCRUM-33).
@@ -167,7 +168,7 @@ def generate_recipe(craving, slot, budget, query):
     prompt = build_prompt(craving, slot, budget, query)
     for attempt in range(1, MAX_ATTEMPTS + 1):
         try:
-            raw = preference_parser.ask_model(SYSTEM_PROMPT, prompt, "recipe", RECIPE_SCHEMA, TIMEOUT_SECONDS)
+            raw = preference_parser.ask_model(SYSTEM_PROMPT, prompt, "recipe", RECIPE_SCHEMA, TIMEOUT_SECONDS, MAX_TOKENS)
             recipe = to_recipe(raw, slot)
         except AIServiceError as error:
             # the model sometimes leaves out a field, so a bad answer is tried again

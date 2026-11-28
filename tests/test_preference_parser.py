@@ -67,6 +67,13 @@ class TestServiceClient(unittest.TestCase):
         self.assertEqual(parser.request_filters("thai"), SAMPLE)
         self.assertEqual(urlopen.call_count, 2)
 
+    def test_waits_as_long_as_groq_asks(self, urlopen, sleep):
+        error = rate_limited()
+        error.headers = {"retry-after": "9"}
+        urlopen.side_effect = [error, fake_response(json.dumps(SAMPLE))]
+        parser.request_filters("thai")
+        self.assertIn(9, [c.args[0] for c in sleep.call_args_list])
+
     def test_gives_up_after_repeated_timeouts(self, urlopen, sleep):
         urlopen.side_effect = TimeoutError()
         with self.assertRaises(parser.AIServiceError):
