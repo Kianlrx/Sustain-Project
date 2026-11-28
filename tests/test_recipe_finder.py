@@ -249,7 +249,8 @@ class ThresholdTests(unittest.TestCase):
 AI_RECIPE = {
     "RecipeId": "ai-test", "Name": "Lentil Bowl", "RecipeCategory": "Dinner", "CookTime": "PT20M",
     "RecipeIngredientQuantities": ["100 g"], "RecipeIngredientParts": ["lentils"],
-    "RecipeInstructions": ["Boil the lentils."], "Calories": 600.0, "ProteinContent": 45.0,
+    "RecipeInstructions": ["Boil the lentils."], "IngredientGrams": [170], "IngredientUSDANames": ["Lentils, raw"],
+    "Calories": 600.0, "ProteinContent": 45.0,
     "CarbohydrateContent": 60.0, "FatContent": 18.0, "Source": "AI", "Verified": False,
 }
 
@@ -321,12 +322,21 @@ class FindRecipePageTests(unittest.TestCase):
     @patch.dict("os.environ", {"GROQ_API_KEY": "test-key"})
     @patch("services.preference_parser.request_filters", return_value=default_filters("Dinner"))
     @patch("services.recipe_generator.generate_recipe", return_value=AI_RECIPE)
-    def test_no_match_makes_an_ai_recipe_by_itself(self, generate, _filters):
+    @patch("services.recipe_verifier.usda.search_raw_foods", return_value=[{
+        "fdcId": 1, "description": "Lentils, raw",
+        "foodNutrients": [{"nutrientId": 1008, "value": 352}, {"nutrientId": 1003, "value": 25}],
+    }])
+    def test_no_match_makes_an_ai_recipe_by_itself(self, _usda, generate, _filters):
         # the test recipes have 30g protein, far from this meal's 45g budget, so nothing matches
         self.search_for("lentils")
         generate.assert_called_once()
         self.assertEqual(self.app.session_state["recipe_finder"]["matches"], 0)
         self.assertIn("AI recipe for you", [s.value for s in self.app.subheader])
+        # the AI recipe was checked against USDA and now shows USDA's numbers
+        generated = self.app.session_state["recipe_finder"]["generated"]
+        self.assertIn(generated["Verification"]["status"], ["verified", "adjusted"])
+        self.assertEqual(generated["Verification"]["ingredients"][0]["usda_food"], "Lentils, raw")
+        self.assertEqual(generated["Verification"]["ai_estimate"]["calories"], 600.0)
 
         self.click(self.app.button(key="finder_save_generated"))
         user_id = db.check_login("joe", "secret1")["id"]

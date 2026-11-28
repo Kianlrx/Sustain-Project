@@ -22,7 +22,12 @@ Return every one of these fields:
 - cook_minutes: total minutes to make it.
 - calories, protein_g, carbs_g, fat_g, fiber_g: your honest estimate for one serving of the recipe you wrote.
   Get them as close to the budget as you can, but do not copy the budget if the recipe does not match it.
-- ingredients: each with an exact quantity, e.g. "150 g", "1 tbsp", "2", and the ingredient name without the quantity.
+- ingredients: each with
+  - quantity: an exact amount, e.g. "150 g", "1 tbsp", "2".
+  - name: the ingredient name without the quantity.
+  - grams: the weight of that quantity in grams, e.g. 1 tbsp olive oil is 13.5.
+  - usda_name: how the USDA FoodData Central database names it, e.g. "Chickpeas, canned, drained",
+    "Oil, olive, salad or cooking", "Spices, cumin seed", "Salt, table", "Onions, raw".
 - instructions: every step from start to serving, one short step per item, usually 4 to 8 steps."""
 
 # The user's constraints go into the {slots} of this template (SCRUM-33).
@@ -51,8 +56,13 @@ RECIPE_SCHEMA = {
             "type": "array",
             "items": {
                 "type": "object",
-                "properties": {"quantity": {"type": "string"}, "name": {"type": "string"}},
-                "required": ["quantity", "name"],
+                "properties": {
+                    "quantity": {"type": "string"},
+                    "name": {"type": "string"},
+                    "grams": {"type": "number"},
+                    "usda_name": {"type": "string"},
+                },
+                "required": ["quantity", "name", "grams", "usda_name"],
                 "additionalProperties": False,
             },
         },
@@ -97,6 +107,8 @@ def to_recipe(raw, slot):
         minutes = int(raw["cook_minutes"])
         parts = [item["name"].strip() for item in raw["ingredients"]]
         quantities = [item["quantity"].strip() for item in raw["ingredients"]]
+        grams = [float(item["grams"]) for item in raw["ingredients"]]
+        usda_names = [item["usda_name"].strip() or item["name"].strip() for item in raw["ingredients"]]
         steps = [step.strip() for step in raw["instructions"] if step.strip()]
         nutrition = {key: float(raw[key]) for key in ["calories", "protein_g", "carbs_g", "fat_g", "fiber_g"]}
     except (KeyError, TypeError, ValueError, AttributeError) as error:
@@ -104,7 +116,7 @@ def to_recipe(raw, slot):
     # a recipe needs a name, ingredients, steps and sensible numbers
     if not name or not parts or not all(parts) or len(steps) < MIN_STEPS or not 0 < minutes <= 24 * 60:
         raise AIServiceError("AI recipe is incomplete.")
-    if nutrition["calories"] <= 0 or any(value < 0 for value in nutrition.values()):
+    if nutrition["calories"] <= 0 or any(value < 0 for value in [*nutrition.values(), *grams]):
         raise AIServiceError("AI recipe has impossible nutrition values.")
     return {
         "RecipeId": f"ai-{uuid.uuid4().hex[:12]}",
@@ -117,6 +129,9 @@ def to_recipe(raw, slot):
         "RecipeIngredientQuantities": quantities,
         "RecipeIngredientParts": parts,
         "RecipeInstructions": steps,
+        # used to check the nutrition against USDA (services/recipe_verifier.py)
+        "IngredientGrams": grams,
+        "IngredientUSDANames": usda_names,
         "RecipeServings": 1,
         "Calories": nutrition["calories"],
         "ProteinContent": nutrition["protein_g"],

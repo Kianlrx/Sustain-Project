@@ -101,17 +101,25 @@ def parse_food(food):
     }
 
 
-def search_foods(query, page_size=25, timeout=10):
+def search_foods(query, page_size=25, timeout=10, data_types=None):
     """Search USDA FoodData Central for foods matching a validated query."""
+    foods = search_raw_foods(query, page_size, timeout, data_types)
+    return [parse_food(food) for food in foods]
+
+
+def search_raw_foods(query, page_size=25, timeout=10, data_types=None):
+    """Search USDA FoodData Central and return its food results as they come."""
     query = normalize_food_query(query)
     api_key = os.environ.get("USDA_API_KEY", "PDC6KmT8nFtzmp8HjqTmRp8tJkJMGt9qdKfkC7HP").strip() or "PDC6KmT8nFtzmp8HjqTmRp8tJkJMGt9qdKfkC7HP"
-    parameters = urlencode(
-        {
-            "api_key": api_key,
-            "query": query,
-            "pageSize": max(1, min(int(page_size), 50)),
-        }
-    )
+    parameters = {
+        "api_key": api_key,
+        "query": query,
+        "pageSize": max(1, min(int(page_size), 50)),
+    }
+    if data_types:
+        # e.g. ["Foundation", "SR Legacy"] to leave out branded foods
+        parameters["dataType"] = ",".join(data_types)
+    parameters = urlencode(parameters)
     request = Request(
         f"{API_URL}?{parameters}",
         headers={"User-Agent": "Sustain/1.0"},
@@ -129,4 +137,4 @@ def search_foods(query, page_size=25, timeout=10):
     foods = payload.get("foods") if isinstance(payload, dict) else None
     if not isinstance(foods, list):
         raise USDAError("USDA FoodData Central returned an unexpected response.")
-    return [parse_food(food) for food in foods if isinstance(food, dict) and food.get("fdcId")]
+    return [food for food in foods if isinstance(food, dict) and food.get("fdcId")]

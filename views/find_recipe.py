@@ -7,7 +7,7 @@ from pathlib import Path
 
 import streamlit as st
 
-from services import db, preference_parser, recipe_finder, recipe_generator
+from services import db, preference_parser, recipe_finder, recipe_generator, recipe_verifier
 
 STATE_KEY = "recipe_finder"
 
@@ -204,7 +204,42 @@ def _generate(state):
         except preference_parser.AIServiceError as error:
             state.update(generated=None, generate_error=f"Could not make an AI recipe right now. {error}")
             return
+    with st.spinner("Checking the nutrition with USDA..."):
+        recipe = recipe_verifier.verify_recipe(recipe, state["budget"])
     state.update(generated=recipe, generate_error=None)
+
+
+# badge colour and icon for each USDA result (SCRUM-116)
+BADGES = {
+    "verified": ("green", ":material/verified:"),
+    "adjusted": ("blue", ":material/tune:"),
+    "flagged": ("orange", ":material/flag:"),
+    "unverified": ("gray", ":material/help:"),
+}
+BADGE_HELP = (
+    "Each ingredient is matched to a USDA FoodData Central food and its nutrition is added up by weight. "
+    "Verified: within 10% of this meal's calories. Adjusted: fits if you use a bit more or less of everything. "
+    "Off budget: too far from the meal's calories. Not verified: USDA couldn't check every ingredient."
+)
+
+
+def _render_verification(recipe):
+    check = recipe.get("Verification")
+    if not check:
+        return
+    color, icon = BADGES[check["status"]]
+    st.badge(check["label"], icon=icon, color=color, help=BADGE_HELP)
+    st.caption(check["reason"])
+    if check["ingredients"]:
+        with st.expander("How USDA checked this"):
+            ai = check["ai_estimate"]
+            st.caption(f"The AI's own estimate was {round(ai['calories']):,} kcal · P {round(ai['protein_g'])}g · "
+                       f"C {round(ai['carbs_g'])}g · F {round(ai['fat_g'])}g.")
+            st.table([
+                {"Ingredient": row["ingredient"], "Grams": row["grams"], "USDA food": row["usda_food"],
+                 "kcal": "" if row["calories"] is None else row["calories"]}
+                for row in check["ingredients"]
+            ])
 
 
 def _render_generated(state, user):
@@ -226,7 +261,7 @@ def _render_generated(state, user):
             f'P {round(recipe["ProteinContent"])}g · C {round(recipe["CarbohydrateContent"])}g · '
             f'F {round(recipe["FatContent"])}g · {minutes} min</div>'
         )
-        st.caption("Nutrition is the AI's estimate and has not been checked against USDA yet.")
+        _render_verification(recipe)
         with st.expander("Ingredients and steps"):
             for quantity, part in zip(recipe["RecipeIngredientQuantities"], recipe["RecipeIngredientParts"]):
                 st.markdown(f"- {quantity} {part}")

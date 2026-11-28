@@ -15,7 +15,7 @@ def model_recipe(**changes):
     recipe = {
         "name": "Chickpea Curry",
         "cook_minutes": 25,
-        "ingredients": [{"quantity": "200 g", "name": "chickpeas"}, {"quantity": "1 tbsp", "name": "olive oil"}],
+        "ingredients": [{"quantity": "200 g", "name": "chickpeas", "grams": 50, "usda_name": "chickpeas"}, {"quantity": "1 tbsp", "name": "olive oil", "grams": 50, "usda_name": "olive oil"}],
         "instructions": ["Fry the spices.", "Add the chickpeas and simmer."],
         "calories": 610, "protein_g": 40, "carbs_g": 62, "fat_g": 17, "fiber_g": 12,
     }
@@ -68,6 +68,8 @@ class RecipeFormatTests(unittest.TestCase):
         self.assertEqual(recipe["CookTime"], "PT25M")
         self.assertEqual(recipe["RecipeIngredientParts"], ["chickpeas", "olive oil"])
         self.assertEqual(recipe["RecipeIngredientQuantities"], ["200 g", "1 tbsp"])
+        self.assertEqual(recipe["IngredientGrams"], [50, 50])
+        self.assertEqual(recipe["IngredientUSDANames"], ["chickpeas", "olive oil"])
         self.assertEqual(recipe["RecipeInstructions"], ["Fry the spices.", "Add the chickpeas and simmer."])
         self.assertEqual(recipe["Calories"], 610)
         self.assertEqual(recipe["ProteinContent"], 40)
@@ -75,7 +77,8 @@ class RecipeFormatTests(unittest.TestCase):
 
     def test_incomplete_answers_are_rejected(self):
         for broken in [model_recipe(name=" "), model_recipe(ingredients=[]), model_recipe(instructions=[" "]), model_recipe(instructions=["Cook everything."]),
-                       model_recipe(cook_minutes=0), model_recipe(calories=0), model_recipe(fat_g=-1)]:
+                       model_recipe(cook_minutes=0), model_recipe(calories=0), model_recipe(fat_g=-1),
+                       model_recipe(ingredients=[{"quantity": "1", "name": "egg", "grams": -5, "usda_name": "Egg"}])]:
             with self.assertRaises(AIServiceError):
                 recipe_generator.to_recipe(broken, "Dinner")
         with self.assertRaises(AIServiceError):
@@ -90,13 +93,13 @@ class RuleTests(unittest.TestCase):
         self.assertEqual(self.check(), [])
 
     def test_butter_is_not_vegan(self):
-        self.assertIn("Vegan", self.check(ingredients=[{"quantity": "1 tbsp", "name": "butter"}]))
+        self.assertIn("Vegan", self.check(ingredients=[{"quantity": "1 tbsp", "name": "butter", "grams": 50, "usda_name": "butter"}]))
 
     def test_plant_milk_is_vegan(self):
-        self.assertEqual(self.check(ingredients=[{"quantity": "200 ml", "name": "oat milk"}]), [])
+        self.assertEqual(self.check(ingredients=[{"quantity": "200 ml", "name": "oat milk", "grams": 50, "usda_name": "oat milk"}]), [])
 
     def test_allergens_and_typed_words_are_caught(self):
-        broken = self.check(ingredients=[{"quantity": "20 g", "name": "peanuts"}, {"quantity": "50 g", "name": "mushrooms"}])
+        broken = self.check(ingredients=[{"quantity": "20 g", "name": "peanuts", "grams": 50, "usda_name": "peanuts"}, {"quantity": "50 g", "name": "mushrooms", "grams": 50, "usda_name": "mushrooms"}])
         self.assertIn("Peanuts", broken)
         self.assertIn("mushroom", broken)
 
@@ -114,7 +117,7 @@ class GenerateTests(unittest.TestCase):
         self.assertEqual(body["response_format"]["json_schema"]["schema"], recipe_generator.RECIPE_SCHEMA)
 
     def test_tries_again_when_a_rule_is_broken(self, urlopen, sleep):
-        bad = model_recipe(ingredients=[{"quantity": "2", "name": "eggs"}])
+        bad = model_recipe(ingredients=[{"quantity": "2", "name": "eggs", "grams": 50, "usda_name": "eggs"}])
         urlopen.side_effect = [groq_answer(bad), groq_answer(model_recipe())]
         recipe = recipe_generator.generate_recipe("chickpeas", "Dinner", BUDGET, vegan_query())
         self.assertEqual(recipe["RecipeIngredientParts"], ["chickpeas", "olive oil"])
@@ -122,7 +125,7 @@ class GenerateTests(unittest.TestCase):
         self.assertIn("Your last recipe used Vegan", retry_prompt)
 
     def test_gives_up_when_every_recipe_breaks_a_rule(self, urlopen, sleep):
-        bad = model_recipe(ingredients=[{"quantity": "100 g", "name": "chicken"}])
+        bad = model_recipe(ingredients=[{"quantity": "100 g", "name": "chicken", "grams": 50, "usda_name": "chicken"}])
         urlopen.side_effect = [groq_answer(bad)] * recipe_generator.MAX_ATTEMPTS
         with self.assertRaises(AIServiceError):
             recipe_generator.generate_recipe("chickpeas", "Dinner", BUDGET, vegan_query())
