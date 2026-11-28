@@ -2,12 +2,25 @@
 # on the food.com recipe database, then ranks the matches by how well they fit
 # the slot's share of the day's calories.
 
+import logging
+
 from services import preference_parser, recipe_search
+
+# every recipe request is written to the app's log with how it was answered (SCRUM-31)
+request_log = logging.getLogger(__name__)
+if not request_log.handlers:
+    request_log.addHandler(logging.StreamHandler())
+    request_log.setLevel(logging.INFO)
 
 MEAL_SLOTS = ["Breakfast", "Lunch", "Dinner", "Snack"]
 # share of the daily targets each meal gets, in percent (Kian's default split)
 DEFAULT_SPLIT = {"Breakfast": 30, "Lunch": 30, "Dinner": 30, "Snack": 10}
 SPLIT_STEP = 5
+
+# how close a recipe must be to the meal's budget to count as a match (SCRUM-30)
+CALORIE_TOLERANCE = 0.10
+MACRO_TOLERANCE = 0.15
+MACRO_COLUMNS = {"protein_g": "ProteinContent", "carbs_g": "CarbohydrateContent", "fat_g": "FatContent"}
 
 FALLBACK_CALORIE_RANGE = (0.6, 1.1)
 POOL_SIZE = 60  # recipes fetched from the database before ranking
@@ -37,9 +50,64 @@ def adjust_split(split, slot, change):
 
 
 def slot_budget(targets, split, slot):
-    """The calorie budget for the selected meal."""
+    """The calorie and macro budget for the selected meal."""
     share = split[slot] / 100
-    return {"calories": round(targets["calories"] * share)}
+    budget = {"calories": round(targets["calories"] * share)}
+    for key in MACRO_COLUMNS:
+        if key in targets:
+            budget[key] = round(targets[key] * share)
+    return budget
+
+
+def _checked_macros(budget, query):
+    # macros the user asked to change, like high protein, are not held to the budget
+    query = query or {}
+    if query.get("macro_preferences"):
+        return {}
+    macros = {key: column for key, column in MACRO_COLUMNS.items() if key in budget}
+    # keto swaps carbs for fat on purpose, so only protein is checked
+    if query.get("Keto") == 1:
+        macros.pop("carbs_g", None)
+        macros.pop("fat_g", None)
+    return macros
+
+
+def passes_threshold(recipe, budget, query=None):
+    """True if the recipe is close enough to the meal's budget to count as a match (SCRUM-30)."""
+    # calories must be within 10% of the meal's budget
+    if abs(recipe["Calories"] - budget["calories"]) > budget["calories"] * CALORIE_TOLERANCE:
+        return False
+    for key, column in _checked_macros(budget, query).items():
+        # each macro must be within 15% of the meal's budget
+        if abs(recipe[column] - budget[key]) > budget[key] * MACRO_TOLERANCE:
+            return False
+    return True
+
+
+def _around(value, tolerance):
+    return (value * (1 - tolerance), value * (1 + tolerance))
+
+
+def find_matches(query, budget, db_path=None):
+    """Recipes that pass the threshold, best first. An empty list means a no-match."""
+    db_path = db_path or recipe_search.DB_PATH
+    ranges = {"calories": _around(budget["calories"], CALORIE_TOLERANCE)}
+    names = {"protein_g": "protein", "carbs_g": "carbs", "fat_g": "fat"}
+    for key in _checked_macros(budget, query):
+        ranges[names[key]] = _around(budget[key], MACRO_TOLERANCE)
+    found = recipe_search.find_recipes(limit=POOL_SIZE, db_path=db_path, **_find_args(query), **ranges)
+    matches = [recipe for recipe in found.to_dict("records") if passes_threshold(recipe, budget, query)]
+    matches.sort(key=lambda recipe: fit_score(recipe, query))
+    return matches
+
+
+def search(query, budget, db_path=None):
+    """Matches first, then the closest other recipes. Returns (recipes, widened, number of matches)."""
+    matches = find_matches(query, budget, db_path)
+    others, widened = run_query(query, db_path)
+    match_ids = {recipe["RecipeId"] for recipe in matches}
+    others = [recipe for recipe in others if recipe["RecipeId"] not in match_ids]
+    return (matches + others)[:MAX_RESULTS], widened and not matches, len(matches)
 
 
 def build_query(filters, budget, profile=None):
@@ -138,6 +206,12 @@ def run_query(query, db_path=None):
     fallback = [recipe for recipe in pool.to_dict("records") if recipe["RecipeId"] not in strict_ids]
     fallback.sort(key=lambda recipe: fit_score(recipe, query))
     return (recipes + fallback)[:MAX_RESULTS], bool(fallback)
+
+
+def log_request(slot, craving, matches):
+    """Write down one recipe request and whether the dataset or the AI answered it."""
+    answer = f"matched from the dataset ({matches} matches)" if matches else "no match, sent to the AI generator"
+    request_log.info("Recipe request for %s, craving %r: %s", slot, craving, answer)
 
 
 def fit_label(recipe, query):

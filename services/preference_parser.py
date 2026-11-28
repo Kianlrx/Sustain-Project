@@ -90,6 +90,11 @@ def get_api_key():
 
 def request_filters(prompt):
     """Send the craving to the model and return its filters as a dict."""
+    return ask_model(SYSTEM_PROMPT, prompt, "recipe_filters", FILTER_SCHEMA)
+
+
+def ask_model(system_prompt, prompt, schema_name, schema, timeout=TIMEOUT_SECONDS):
+    """Send a prompt to the model and return its JSON answer as a dict."""
     api_key = get_api_key()
     if not api_key:
         raise AIServiceError("GROQ_API_KEY is not set.")
@@ -97,15 +102,15 @@ def request_filters(prompt):
     body = {
         "model": MODEL,
         "messages": [
-            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "system", "content": system_prompt},
             {"role": "user", "content": prompt},
         ],
-        # strict mode makes the model's answer always match FILTER_SCHEMA
+        # strict mode makes the model's answer always match the schema
         "response_format": {
             "type": "json_schema",
-            "json_schema": {"name": "recipe_filters", "strict": True, "schema": FILTER_SCHEMA},
+            "json_schema": {"name": schema_name, "strict": True, "schema": schema},
         },
-        "reasoning_effort": "low",  # a simple task, so answer quickly
+        "reasoning_effort": "low",  # answer quickly
         "include_reasoning": False,  # only the JSON is needed
     }
     request = Request(
@@ -121,7 +126,7 @@ def request_filters(prompt):
     for attempt in range(1, MAX_ATTEMPTS + 1):
         _wait_for_rate_limit()
         try:
-            with urlopen(request, timeout=TIMEOUT_SECONDS) as response:
+            with urlopen(request, timeout=timeout) as response:
                 payload = json.loads(response.read().decode("utf-8"))
             return _read_filters(payload)
         except HTTPError as error:
