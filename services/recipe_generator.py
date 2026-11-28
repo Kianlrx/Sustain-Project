@@ -11,14 +11,19 @@ from services import preference_parser, recipe_finder, recipe_search
 from services.preference_parser import AIServiceError
 
 TIMEOUT_SECONDS = 30  # a whole recipe takes longer to write than search filters
-MAX_ATTEMPTS = 2  # try once more if the first recipe breaks the user's allergens or diets
+MIN_STEPS = 2  # a recipe in fewer steps is missing its method
+MAX_ATTEMPTS = 3  # try again if an answer is broken or breaks the user's allergens or diets
 
 SYSTEM_PROMPT = """You write one recipe for one serving that fits a person's meal budget and food rules.
-- Use common ingredients and give every ingredient an exact quantity, e.g. "150 g", "1 tbsp", "2".
-- Keep the instructions short, one step per item.
-- Never use an ingredient from the "never use" list, even in small amounts.
-- Calories, protein, carbs, fat and fibre are your honest estimate for the recipe you wrote.
-  Get them as close to the budget as you can, but do not copy the budget if the recipe does not match it."""
+Never use an ingredient from the "never use" list, even in small amounts. Follow every diet listed.
+
+Return every one of these fields:
+- name: the recipe's name.
+- cook_minutes: total minutes to make it.
+- calories, protein_g, carbs_g, fat_g, fiber_g: your honest estimate for one serving of the recipe you wrote.
+  Get them as close to the budget as you can, but do not copy the budget if the recipe does not match it.
+- ingredients: each with an exact quantity, e.g. "150 g", "1 tbsp", "2", and the ingredient name without the quantity.
+- instructions: every step from start to serving, one short step per item, usually 4 to 8 steps."""
 
 # The user's constraints go into the {slots} of this template (SCRUM-33).
 PROMPT_TEMPLATE = """Meal: {meal}
@@ -36,6 +41,12 @@ RECIPE_SCHEMA = {
     "properties": {
         "name": {"type": "string"},
         "cook_minutes": {"type": "integer"},
+        # numbers come before the long lists so the model doesn't skip them at the end
+        "calories": {"type": "number"},
+        "protein_g": {"type": "number"},
+        "carbs_g": {"type": "number"},
+        "fat_g": {"type": "number"},
+        "fiber_g": {"type": "number"},
         "ingredients": {
             "type": "array",
             "items": {
@@ -46,15 +57,10 @@ RECIPE_SCHEMA = {
             },
         },
         "instructions": {"type": "array", "items": {"type": "string"}},
-        "calories": {"type": "number"},
-        "protein_g": {"type": "number"},
-        "carbs_g": {"type": "number"},
-        "fat_g": {"type": "number"},
-        "fiber_g": {"type": "number"},
     },
     "required": [
-        "name", "cook_minutes", "ingredients", "instructions",
-        "calories", "protein_g", "carbs_g", "fat_g", "fiber_g",
+        "name", "cook_minutes", "calories", "protein_g", "carbs_g", "fat_g", "fiber_g",
+        "ingredients", "instructions",
     ],
     "additionalProperties": False,
 }
@@ -96,7 +102,7 @@ def to_recipe(raw, slot):
     except (KeyError, TypeError, ValueError, AttributeError) as error:
         raise AIServiceError("AI recipe is missing some of its parts.") from error
     # a recipe needs a name, ingredients, steps and sensible numbers
-    if not name or not parts or not all(parts) or not steps or not 0 < minutes <= 24 * 60:
+    if not name or not parts or not all(parts) or len(steps) < MIN_STEPS or not 0 < minutes <= 24 * 60:
         raise AIServiceError("AI recipe is incomplete.")
     if nutrition["calories"] <= 0 or any(value < 0 for value in nutrition.values()):
         raise AIServiceError("AI recipe has impossible nutrition values.")
@@ -145,8 +151,15 @@ def generate_recipe(craving, slot, budget, query):
     """Ask the AI for a recipe that fits. Raises AIServiceError if it cannot give a safe one."""
     prompt = build_prompt(craving, slot, budget, query)
     for attempt in range(1, MAX_ATTEMPTS + 1):
-        raw = preference_parser.ask_model(SYSTEM_PROMPT, prompt, "recipe", RECIPE_SCHEMA, TIMEOUT_SECONDS)
-        recipe = to_recipe(raw, slot)
+        try:
+            raw = preference_parser.ask_model(SYSTEM_PROMPT, prompt, "recipe", RECIPE_SCHEMA, TIMEOUT_SECONDS)
+            recipe = to_recipe(raw, slot)
+        except AIServiceError as error:
+            # the model sometimes leaves out a field, so a bad answer is tried again
+            if attempt == MAX_ATTEMPTS or not preference_parser.get_api_key():
+                raise
+            logger.warning("AI recipe failed (%s), attempt %s", error, attempt)
+            continue
         broken = rule_breaks(recipe, query)
         if not broken:
             return recipe

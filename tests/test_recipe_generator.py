@@ -2,9 +2,10 @@ import json
 import os
 import unittest
 from unittest.mock import MagicMock, patch
+from urllib.error import HTTPError
 
 from services import recipe_finder, recipe_generator
-from services.preference_parser import AIServiceError, default_filters
+from services.preference_parser import API_URL, AIServiceError, default_filters
 
 BUDGET = {"calories": 600, "protein_g": 45, "carbs_g": 60, "fat_g": 18}
 
@@ -73,7 +74,7 @@ class RecipeFormatTests(unittest.TestCase):
         self.assertFalse(recipe["Verified"])
 
     def test_incomplete_answers_are_rejected(self):
-        for broken in [model_recipe(name=" "), model_recipe(ingredients=[]), model_recipe(instructions=[" "]),
+        for broken in [model_recipe(name=" "), model_recipe(ingredients=[]), model_recipe(instructions=[" "]), model_recipe(instructions=["Cook everything."]),
                        model_recipe(cook_minutes=0), model_recipe(calories=0), model_recipe(fat_g=-1)]:
             with self.assertRaises(AIServiceError):
                 recipe_generator.to_recipe(broken, "Dinner")
@@ -122,9 +123,17 @@ class GenerateTests(unittest.TestCase):
 
     def test_gives_up_when_every_recipe_breaks_a_rule(self, urlopen, sleep):
         bad = model_recipe(ingredients=[{"quantity": "100 g", "name": "chicken"}])
-        urlopen.side_effect = [groq_answer(bad), groq_answer(bad)]
+        urlopen.side_effect = [groq_answer(bad)] * recipe_generator.MAX_ATTEMPTS
         with self.assertRaises(AIServiceError):
             recipe_generator.generate_recipe("chickpeas", "Dinner", BUDGET, vegan_query())
+
+    def test_tries_again_when_groq_rejects_the_answer(self, urlopen, sleep):
+        # Groq answers 400 when the model's JSON leaves out a field
+        rejected = HTTPError(API_URL, 400, "json_validate_failed", {}, None)
+        urlopen.side_effect = [rejected, groq_answer(model_recipe())]
+        with self.assertLogs("services.recipe_generator", "WARNING"):
+            recipe = recipe_generator.generate_recipe("chickpeas", "Dinner", BUDGET, vegan_query())
+        self.assertEqual(recipe["Name"], "Chickpea Curry")
 
     def test_needs_api_key(self, urlopen, sleep):
         with patch.dict(os.environ, {"GROQ_API_KEY": ""}):

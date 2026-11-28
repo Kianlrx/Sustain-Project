@@ -23,7 +23,7 @@ PAGE_STYLES = """
         font-variant-numeric: tabular-nums;
     }
     .finder-budget strong { color: var(--sustain-text); font-weight: 500; }
-    [class*="st-key-finder_result_"] {
+    [class*="st-key-finder_result_"], .st-key-finder_generated {
         padding: 12px 16px;
         border: 1px solid var(--sustain-border);
         border-radius: 12px;
