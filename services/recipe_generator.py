@@ -29,6 +29,8 @@ Return every one of these fields:
   - grams: the weight of that quantity in grams, e.g. 1 tbsp olive oil is 13.5.
   - usda_name: 1 to 3 plain words to search the USDA food database for it, the food first and then its form,
     e.g. "chickpeas canned", "olive oil", "cumin", "tomatoes raw", "quinoa cooked". No brands or cutting words.
+  For pasta, rice, grains, lentils and beans, always say dry or cooked in the name and usda_name,
+  and give the grams for that form, e.g. "80 g dry spaghetti" is "spaghetti dry".
 - instructions: every step from start to serving, one short step per item, usually 4 to 8 steps."""
 
 # The user's constraints go into the {slots} of this template (SCRUM-33).
