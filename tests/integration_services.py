@@ -141,14 +141,14 @@ class UsdaToDiaryTests(DatabaseTestCase):
         self.assertEqual(db.get_food_entries(self.user_id, DAY), [])
 
 
-def recipe(recipe_id, name, parts, keywords):
+def recipe(recipe_id, name, parts, keywords, cook_time="PT20M"):
     return {
         "RecipeId": recipe_id, "Name": name, "RecipeCategory": "Test",
         "Keywords": keywords, "Images": [], "RecipeIngredientParts": parts,
         "RecipeIngredientQuantities": ["1"] * len(parts), "RecipeInstructions": ["Mix it."],
         "DatePublished": pd.Timestamp("2020-01-01", tz="UTC"), "Calories": 400.0,
         "ProteinContent": 20.0, "CarbohydrateContent": 40.0, "FatContent": 10.0,
-        "FiberContent": 5.0, "CholesterolContent": 0.0,
+        "FiberContent": 5.0, "CholesterolContent": 0.0, "CookTime": cook_time,
     }
 
 
@@ -156,7 +156,7 @@ RECIPES = pd.DataFrame([
     recipe(1, "Lentil Stew", ["lentils", "tomatoes"], ["Dinner", "< 30 Mins"]),
     recipe(2, "Peanut Rice", ["rice", "peanuts"], ["< 30 Mins"]),
     recipe(3, "Chicken Rice", ["chicken", "rice"], ["< 30 Mins"]),
-    recipe(4, "Slow Bean Chili", ["beans", "tomatoes"], ["< 4 Hours"]),
+    recipe(4, "Slow Bean Chili", ["beans", "tomatoes"], ["< 4 Hours"], cook_time="PT3H30M"),
 ])
 
 

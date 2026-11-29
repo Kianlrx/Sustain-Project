@@ -67,6 +67,7 @@ MAX_ATTEMPTS = 3
 # The free plan allows 30 requests a minute, so leave at least 2 seconds between calls.
 SECONDS_BETWEEN_CALLS = 2
 MAX_PROMPT_LENGTH = 500
+MAX_RETRY_AFTER = 20  # longest wait in seconds when Groq asks us to slow down
 
 NUMERIC_TOLERANCE = 0.05
 
@@ -90,6 +91,11 @@ def get_api_key():
 
 def request_filters(prompt):
     """Send the craving to the model and return its filters as a dict."""
+    return ask_model(SYSTEM_PROMPT, prompt, "recipe_filters", FILTER_SCHEMA)
+
+
+def ask_model(system_prompt, prompt, schema_name, schema, timeout=TIMEOUT_SECONDS, max_tokens=None):
+    """Send a prompt to the model and return its JSON answer as a dict."""
     api_key = get_api_key()
     if not api_key:
         raise AIServiceError("GROQ_API_KEY is not set.")
@@ -97,17 +103,20 @@ def request_filters(prompt):
     body = {
         "model": MODEL,
         "messages": [
-            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "system", "content": system_prompt},
             {"role": "user", "content": prompt},
         ],
-        # strict mode makes the model's answer always match FILTER_SCHEMA
+        # strict mode makes the model's answer always match the schema
         "response_format": {
             "type": "json_schema",
-            "json_schema": {"name": "recipe_filters", "strict": True, "schema": FILTER_SCHEMA},
+            "json_schema": {"name": schema_name, "strict": True, "schema": schema},
         },
-        "reasoning_effort": "low",  # a simple task, so answer quickly
+        "reasoning_effort": "low",  # answer quickly
         "include_reasoning": False,  # only the JSON is needed
     }
+    if max_tokens:
+        # long answers like whole recipes get cut off at Groq's default length
+        body["max_completion_tokens"] = max_tokens
     request = Request(
         API_URL,
         data=json.dumps(body).encode("utf-8"),
@@ -120,8 +129,9 @@ def request_filters(prompt):
 
     for attempt in range(1, MAX_ATTEMPTS + 1):
         _wait_for_rate_limit()
+        wait = 2 ** attempt  # wait 2 seconds, then 4, before trying again
         try:
-            with urlopen(request, timeout=TIMEOUT_SECONDS) as response:
+            with urlopen(request, timeout=timeout) as response:
                 payload = json.loads(response.read().decode("utf-8"))
             return _read_filters(payload)
         except HTTPError as error:
@@ -129,13 +139,23 @@ def request_filters(prompt):
             if error.code != 429 and error.code < 500:
                 raise AIServiceError(f"AI service returned HTTP {error.code}.") from error
             last_error = error
+            # Groq says how long to wait when the plan's limit is reached
+            wait = max(wait, min(_retry_after(error), MAX_RETRY_AFTER))
         except (URLError, TimeoutError, OSError) as error:
             last_error = error  # no connection, or the request timed out
         except (UnicodeDecodeError, json.JSONDecodeError) as error:
             raise AIServiceError("AI service returned an invalid response.") from error
         if attempt < MAX_ATTEMPTS:
-            time.sleep(2 ** attempt)  # wait 2 seconds, then 4, before trying again
+            time.sleep(wait)
     raise AIServiceError("Could not get an answer from the AI service.") from last_error
+
+
+def _retry_after(error):
+    # seconds from the Retry-After header, or 0 if it is missing
+    try:
+        return float(error.headers.get("retry-after", 0))
+    except (AttributeError, TypeError, ValueError):
+        return 0
 
 
 def _wait_for_rate_limit():

@@ -8,7 +8,7 @@ import pandas as pd
 from streamlit.testing.v1 import AppTest
 
 from services import db, recipe_finder, recipe_search
-from services.preference_parser import default_filters
+from services.preference_parser import AIServiceError, default_filters
 
 APP = str(Path(__file__).resolve().parents[1] / "app.py")
 
@@ -78,9 +78,9 @@ class SlotTests(unittest.TestCase):
         self.assertEqual(recipe_finder.adjust_split({"Snack": 0}, "Snack", -5)["Snack"], 0)
         self.assertEqual(recipe_finder.adjust_split({"Snack": 100}, "Snack", 5)["Snack"], 100)
 
-    def test_slot_budget_is_share_of_daily_calorie_target(self):
+    def test_slot_budget_is_share_of_daily_targets(self):
         budget = recipe_finder.slot_budget(TARGETS, recipe_finder.DEFAULT_SPLIT, "Dinner")
-        self.assertEqual(budget, {"calories": 600})
+        self.assertEqual(budget, {"calories": 600, "protein_g": 45, "carbs_g": 60, "fat_g": 18})
 
 
 class QueryTests(unittest.TestCase):
@@ -192,6 +192,69 @@ class SearchTests(unittest.TestCase):
         self.assertFalse(recipe_finder.database_ready(self.db_path.with_name("missing.db")))
 
 
+class ThresholdTests(unittest.TestCase):
+    """SCRUM-30: what counts as a good enough match for the meal."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.db_path = make_database(folder.name)
+        # the test recipes have 30g protein, 60g carbs and 15g fat
+        self.budget = {"calories": 600, "protein_g": 30, "carbs_g": 60, "fat_g": 15}
+
+    def test_calories_within_10_percent_and_macros_within_15_percent(self):
+        good = {"Calories": 655, "ProteinContent": 34, "CarbohydrateContent": 52, "FatContent": 17}
+        self.assertTrue(recipe_finder.passes_threshold(good, self.budget))
+        self.assertFalse(recipe_finder.passes_threshold({**good, "Calories": 670}, self.budget))
+        self.assertFalse(recipe_finder.passes_threshold({**good, "ProteinContent": 35}, self.budget))
+
+    def test_keto_and_asked_for_macros_are_not_held_to_the_budget(self):
+        low_carb = {"Calories": 600, "ProteinContent": 30, "CarbohydrateContent": 5, "FatContent": 40}
+        self.assertFalse(recipe_finder.passes_threshold(low_carb, self.budget))
+        self.assertTrue(recipe_finder.passes_threshold(low_carb, self.budget, {"Keto": 1}))
+        self.assertFalse(recipe_finder.passes_threshold({**low_carb, "ProteinContent": 10}, self.budget, {"Keto": 1}))
+        self.assertTrue(recipe_finder.passes_threshold(low_carb, self.budget, {"macro_preferences": {"low_carb": True}}))
+
+    def test_find_matches_uses_the_threshold(self):
+        filters = default_filters()
+        filters.update(cuisines=["indian"])
+        query = recipe_finder.build_query(filters, self.budget)
+        names = [r["Name"] for r in recipe_finder.find_matches(query, self.budget, self.db_path)]
+        self.assertEqual(set(names), {"Chana Masala", "Vindaloo Potatoes", "Paneer Tikka", "Creamy Vegetable Korma"})
+
+    def test_no_match_when_macros_are_far_off(self):
+        budget = {**self.budget, "protein_g": 60}
+        query = recipe_finder.build_query(default_filters(), budget)
+        self.assertEqual(recipe_finder.find_matches(query, budget, self.db_path), [])
+        results, _, matches = recipe_finder.search(query, budget, self.db_path)
+        self.assertEqual(matches, 0)
+        self.assertTrue(results)  # the closest recipes are still shown
+
+    def test_search_puts_matches_first(self):
+        budget = {**self.budget, "calories": 400}
+        query = recipe_finder.build_query(default_filters(), budget)
+        results, _, matches = recipe_finder.search(query, budget, self.db_path)
+        self.assertEqual(matches, 1)
+        self.assertEqual(results[0]["Name"], "Dal Tadka")
+        self.assertEqual(len({r["RecipeId"] for r in results}), len(results))
+
+    def test_each_request_is_logged(self):
+        with self.assertLogs(recipe_finder.request_log, "INFO") as logs:
+            recipe_finder.log_request("Dinner", "curry", 3)
+            recipe_finder.log_request("Dinner", "curry", 0)
+        self.assertIn("matched from the dataset", logs.output[0])
+        self.assertIn("sent to the AI generator", logs.output[1])
+
+
+AI_RECIPE = {
+    "RecipeId": "ai-test", "Name": "Lentil Bowl", "RecipeCategory": "Dinner", "CookTime": "PT20M",
+    "RecipeIngredientQuantities": ["100 g"], "RecipeIngredientParts": ["lentils"],
+    "RecipeInstructions": ["Boil the lentils."], "IngredientGrams": [170], "IngredientUSDANames": ["Lentils, raw"],
+    "Calories": 600.0, "ProteinContent": 45.0,
+    "CarbohydrateContent": 60.0, "FatContent": 18.0, "Source": "AI", "Verified": False,
+}
+
+
 class FindRecipePageTests(unittest.TestCase):
     """The page itself, clicked through like a user would."""
 
@@ -242,11 +305,52 @@ class FindRecipePageTests(unittest.TestCase):
             self.click(self.app.button(key="finder_show_more"))
             self.assertEqual(len(cards()), min(10, len(state["results"])))
 
+        # no AI key in tests, so asking for an AI recipe explains why it can't
         self.click(self.app.button(key="finder_generate"))
-        self.assertTrue(self.app.info)
+        self.assertIn("GROQ_API_KEY", self.app.warning[0].value)
 
         self.click(self.app.button(key="finder_back"))
         self.assertNotIn("meal_request", self.app.session_state)
+
+    def search_for(self, craving):
+        self.click(self.app.button(key="diary_request_meal"))
+        submission = SimpleNamespace(search={"craving": craving, "slot": "Dinner", "split": recipe_finder.DEFAULT_SPLIT})
+        with patch("views.find_recipe._search_form", return_value=submission):
+            self.app.run()
+        self.assertFalse(self.app.exception, [e.message for e in self.app.exception])
+
+    @patch.dict("os.environ", {"GROQ_API_KEY": "test-key"})
+    @patch("services.preference_parser.request_filters", return_value=default_filters("Dinner"))
+    @patch("services.recipe_generator.generate_recipe", return_value=AI_RECIPE)
+    @patch("services.recipe_verifier.usda.search_raw_foods", return_value=[{
+        "fdcId": 1, "description": "Lentils, raw",
+        "foodNutrients": [{"nutrientId": 1008, "value": 352}, {"nutrientId": 1003, "value": 25}],
+    }])
+    @patch("services.recipe_verifier.preference_parser.ask_model", side_effect=AIServiceError("no AI in tests"))
+    def test_no_match_makes_an_ai_recipe_by_itself(self, _match, _usda, generate, _filters):
+        # the test recipes have 30g protein, far from this meal's 45g budget, so nothing matches
+        self.search_for("lentils")
+        generate.assert_called_once()
+        self.assertEqual(self.app.session_state["recipe_finder"]["matches"], 0)
+        self.assertIn("AI recipe for you", [s.value for s in self.app.subheader])
+        # the AI recipe was checked against USDA and now shows USDA's numbers
+        generated = self.app.session_state["recipe_finder"]["generated"]
+        self.assertIn(generated["Verification"]["status"], ["verified", "adjusted"])
+        self.assertEqual(generated["Verification"]["ingredients"][0]["usda_food"], "Lentils, raw")
+        self.assertEqual(generated["Verification"]["ai_estimate"]["calories"], 600.0)
+
+        self.click(self.app.button(key="finder_save_generated"))
+        user_id = db.check_login("joe", "secret1")["id"]
+        self.assertEqual(db.get_saved_recipes(user_id)[0]["Name"], "Lentil Bowl")
+
+    @patch.dict("os.environ", {"GROQ_API_KEY": "test-key"})
+    @patch("services.preference_parser.request_filters", return_value=default_filters("Dinner"))
+    @patch("services.recipe_generator.generate_recipe",
+           side_effect=AIServiceError("Timed out."))
+    def test_ai_failure_shows_a_message(self, generate, _filters):
+        self.search_for("lentils")
+        self.assertIn("Could not make an AI recipe", self.app.warning[0].value)
+        self.assertTrue(self.app.session_state["recipe_finder"]["results"])
 
     def test_add_menu_opens_page_for_that_meal(self):
         self.click(self.app.button(key="diary_add_lunch_recipe_c-purple"))

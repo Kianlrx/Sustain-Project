@@ -75,6 +75,14 @@ python -m streamlit run app.py
 
 Get an API key from the [USDA FoodData Central API](https://fdc.nal.usda.gov/api-key-signup.html). Do not commit API keys to the repository.
 
+## AI recipes
+
+Find a Recipe uses an AI model on Groq to read cravings and to write recipes. Set `GROQ_API_KEY` as an environment variable or in `.streamlit/secrets.toml`. Without it, searches still work but no AI recipes are made.
+
+A dataset recipe counts as a match when its calories are within 10% of the meal's budget and its protein, carbs and fat are each within 15%. Keto meals only check protein, and macros the user asks for, like high protein, are not checked. When nothing matches, the AI writes a recipe without the user asking. The **Generate Custom AI Recipe** button makes one at any time. AI recipes never use a saved allergen or break a saved diet.
+
+Each AI recipe is then checked against USDA FoodData Central. Every ingredient is searched in USDA, the AI picks which result is the same food, and USDA's nutrition is added up by weight. The numbers always come from USDA, never from the AI. A badge shows the result. **Verified** means within 10% of the meal's calories. **Portion adjusted** means it fits if you use 75–125% of each ingredient. **Off budget** means it is further off than that. **Not verified** means USDA could not be reached or an ingredient had no match, and the AI's own estimate is shown instead.
+
 ## Data and features
 
 - The app creates its tables in the `sustain` schema on Supabase when it starts.

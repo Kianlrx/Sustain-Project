@@ -7,7 +7,7 @@ from pathlib import Path
 
 import streamlit as st
 
-from services import db, preference_parser, recipe_finder
+from services import db, preference_parser, recipe_finder, recipe_generator, recipe_verifier
 
 STATE_KEY = "recipe_finder"
 
@@ -23,7 +23,7 @@ PAGE_STYLES = """
         font-variant-numeric: tabular-nums;
     }
     .finder-budget strong { color: var(--sustain-text); font-weight: 500; }
-    [class*="st-key-finder_result_"] {
+    [class*="st-key-finder_result_"], .st-key-finder_generated {
         padding: 12px 16px;
         border: 1px solid var(--sustain-border);
         border-radius: 12px;
@@ -90,12 +90,15 @@ def render_find_recipe_page(request):
     if submission is not None:
         _submit_search(submission, state, targets, user)
 
+    _render_generated(state, user)
     _render_results(state)
 
-    st.divider()
-    if st.button("Generate a recipe", key="finder_generate", icon=":material/auto_awesome:"):
-        st.info("Recipe generation is coming soon. For now, pick one of the matches above.")
-
+    # shown under the matches so the user can ask for their own recipe if they don't like any of them (SCRUM-84)
+    if "results" in state:
+        st.divider()
+        if st.button("Generate Custom AI Recipe", key="finder_generate", icon=":material/auto_awesome:"):
+            _generate(state)
+            st.rerun()
 
 
 def _search_html():
@@ -178,12 +181,95 @@ def _search(state, targets, user, craving):
     with st.spinner("Finding recipes..."):
         filters = preference_parser.parse_preferences(craving, slot)
         query = recipe_finder.build_query(filters, budget, db.get_profile(user["id"]))
-        results, widened = recipe_finder.run_query(query)
+        results, widened, matches = recipe_finder.search(query, budget)
+    recipe_finder.log_request(slot, craving, matches)
     state.update(
         query=query, results=results, widened=widened, visible=recipe_finder.RESULTS_SHOWN,
         ai_used=bool(craving) and bool(os.environ.get("GROQ_API_KEY", "").strip()),
-        craving=craving,
+        craving=craving, budget=budget, matches=matches, generated=None, generate_error=None,
     )
+    # no recipe is close enough, so the AI makes one without the user asking again (SCRUM-31)
+    if matches == 0:
+        _generate(state)
+
+
+def _generate(state):
+    if not preference_parser.get_api_key():
+        state.update(generated=None, generate_error="AI recipes need a GROQ_API_KEY, so only the closest matches are shown.")
+        return
+    with st.spinner("No close match, so the AI is writing a recipe for you..." if state["matches"] == 0
+                    else "Writing a recipe for you..."):
+        try:
+            recipe = recipe_generator.generate_recipe(state["craving"], state["slot"], state["budget"], state["query"])
+        except preference_parser.AIServiceError as error:
+            state.update(generated=None, generate_error=f"Could not make an AI recipe right now. {error}")
+            return
+    with st.spinner("Checking the nutrition with USDA..."):
+        recipe = recipe_verifier.verify_recipe(recipe, state["budget"])
+    state.update(generated=recipe, generate_error=None)
+
+
+# badge colour and icon for each USDA result (SCRUM-116)
+BADGES = {
+    "verified": ("green", ":material/verified:"),
+    "adjusted": ("blue", ":material/tune:"),
+    "flagged": ("orange", ":material/flag:"),
+    "unverified": ("gray", ":material/help:"),
+}
+BADGE_HELP = (
+    "Each ingredient is matched to a USDA FoodData Central food and its nutrition is added up by weight. "
+    "Verified: within 10% of this meal's calories. Adjusted: fits if you use a bit more or less of everything. "
+    "Off budget: too far from the meal's calories. Not verified: USDA couldn't check every ingredient."
+)
+
+
+def _render_verification(recipe):
+    check = recipe.get("Verification")
+    if not check:
+        return
+    color, icon = BADGES[check["status"]]
+    st.badge(check["label"], icon=icon, color=color, help=BADGE_HELP)
+    st.caption(check["reason"])
+    if check["ingredients"]:
+        with st.expander("How USDA checked this"):
+            ai = check["ai_estimate"]
+            st.caption(f"The AI's own estimate was {round(ai['calories']):,} kcal · P {round(ai['protein_g'])}g · "
+                       f"C {round(ai['carbs_g'])}g · F {round(ai['fat_g'])}g.")
+            st.table([
+                {"Ingredient": row["ingredient"], "Grams": row["grams"], "USDA food": row["usda_food"],
+                 "kcal": "" if row["calories"] is None else row["calories"]}
+                for row in check["ingredients"]
+            ])
+
+
+def _render_generated(state, user):
+    if state.get("generate_error"):
+        st.warning(state["generate_error"])
+    recipe = state.get("generated")
+    if not recipe:
+        return
+    st.subheader("AI recipe for you", anchor=False)
+    if state.get("matches") == 0:
+        st.caption("Nothing in the recipe database was close enough to this meal's budget, so the AI made this one.")
+    with st.container(key="finder_generated"):
+        minutes = recipe["CookTime"][2:-1]
+        st.html(
+            '<div style="display:flex;justify-content:space-between;gap:12px;align-items:baseline;">'
+            f'<div class="finder-result-name">{escape(recipe["Name"])}</div>'
+            f'<span class="finder-fit">{escape(recipe_finder.fit_label(recipe, state["query"]))}</span></div>'
+            f'<div class="finder-result-meta">{round(recipe["Calories"]):,} kcal · '
+            f'P {round(recipe["ProteinContent"])}g · C {round(recipe["CarbohydrateContent"])}g · '
+            f'F {round(recipe["FatContent"])}g · {minutes} min</div>'
+        )
+        _render_verification(recipe)
+        with st.expander("Ingredients and steps"):
+            for quantity, part in zip(recipe["RecipeIngredientQuantities"], recipe["RecipeIngredientParts"]):
+                st.markdown(f"- {quantity} {part}")
+            for number, step in enumerate(recipe["RecipeInstructions"], start=1):
+                st.markdown(f"{number}. {step}")
+        if st.button("Save recipe", key="finder_save_generated", icon=":material/bookmark:"):
+            db.save_recipe(user["id"], recipe["RecipeId"], recipe)
+            st.toast("Recipe saved.")
 
 
 def _render_results(state):
