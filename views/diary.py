@@ -239,6 +239,12 @@ def render_diary_page():
         render_find_recipe_page(st.session_state.meal_request)
         return
 
+    confirmation = st.session_state.pop("finder_diary_confirmation", None)
+    if confirmation:
+        slot, message = confirmation
+        st.session_state[_meal_expanded_key(slot)] = True
+        st.toast(message)
+
     st.html(DIARY_CARD_SHADOWS)
     today = date.today()
     saved_date = f"diary_selected_date_{user['id']}"

@@ -295,15 +295,25 @@ def add_food_entry(
     *, quantity=1.0, quantity_unit="servings",
 ):
     """Log a food with nutrition totals for its starting quantity."""
-    _validate_food_quantity(quantity)
+    add_food_entries(user_id, log_date, meal_slot, [{
+        "food_name": food_name, "calories": calories, "protein_g": protein_g,
+        "carbs_g": carbs_g, "fat_g": fat_g, "quantity": quantity, "quantity_unit": quantity_unit,
+    }])
+
+
+def add_food_entries(user_id, log_date, meal_slot, entries):
+    """Log all entries in one transaction."""
     with get_connection() as conn:
-        conn.execute(
-            "INSERT INTO food_log (user_id, log_date, meal_slot, food_name, "
-            "calories, protein_g, carbs_g, fat_g, quantity, base_quantity, quantity_unit) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (user_id, log_date, meal_slot, food_name, calories, protein_g, carbs_g, fat_g,
-             quantity, quantity, quantity_unit),
-        )
+        for entry in entries:
+            quantity = entry["quantity"]
+            _validate_food_quantity(quantity)
+            conn.execute(
+                "INSERT INTO food_log (user_id, log_date, meal_slot, food_name, "
+                "calories, protein_g, carbs_g, fat_g, quantity, base_quantity, quantity_unit) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (user_id, log_date, meal_slot, entry["food_name"],
+                 *(entry[key] for key in FOOD_NUTRIENTS), quantity, quantity, entry["quantity_unit"]),
+            )
 
 
 def update_food_quantity(user_id, log_date, entry_id, quantity, *, meal_slot=None):

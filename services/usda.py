@@ -11,6 +11,8 @@ from urllib.request import Request, urlopen
 
 API_URL = "https://api.nal.usda.gov/fdc/v1/foods/search"
 MAX_QUERY_LENGTH = 100
+# The branded CHILLI POWDER record reports 7,500 kcal per 100 g.
+BLOCKED_FDC_IDS = frozenset({"1958531"})
 NUTRIENT_IDS = {
     "calories": (1008, 2047, 2048),
     "protein_g": (1003,),
@@ -137,4 +139,7 @@ def search_raw_foods(query, page_size=25, timeout=10, data_types=None):
     foods = payload.get("foods") if isinstance(payload, dict) else None
     if not isinstance(foods, list):
         raise USDAError("USDA FoodData Central returned an unexpected response.")
-    return [food for food in foods if isinstance(food, dict) and food.get("fdcId")]
+    return [
+        food for food in foods
+        if isinstance(food, dict) and food.get("fdcId") and str(food["fdcId"]) not in BLOCKED_FDC_IDS
+    ]

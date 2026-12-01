@@ -1,7 +1,6 @@
 # Find a Recipe page (SCRUM-77). Opened from the chef hat button above the meals
 # and from "+ Add > Find a recipe" on a meal. The user describes what they feel
 # like, picks a meal slot, and gets the recipes that best fit that slot's budget.
-import os
 from html import escape
 from pathlib import Path
 
@@ -13,6 +12,9 @@ STATE_KEY = "recipe_finder"
 
 PAGE_STYLES = """
 <style>
+    .block-container:has(.st-key-finder_back) {
+        padding-top: 4.75rem;
+    }
     .st-key-finder_budget {
         padding: 8px 14px;
         border: 1px solid var(--sustain-border);
@@ -21,6 +23,15 @@ PAGE_STYLES = """
         color: var(--sustain-secondary);
         font-size: .8125rem;
         font-variant-numeric: tabular-nums;
+    }
+    .st-key-finder_recipe_saved button,
+    .st-key-finder_recipe_saved button:is(:hover, :active, :focus) {
+        background-color: #352027;
+        border-color: #59303B;
+        color: #FF5878;
+    }
+    .st-key-finder_recipe_saved button:hover {
+        background-color: #422831;
     }
     .finder-budget strong { color: var(--sustain-text); font-weight: 500; }
     [class*="st-key-finder_result_"], .st-key-finder_generated {
@@ -41,6 +52,30 @@ PAGE_STYLES = """
         font-size: .8125rem;
         font-weight: 500;
         white-space: nowrap;
+    }
+    .finder-recipe-details {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+        gap: 1rem;
+        overflow-wrap: anywhere;
+    }
+    .finder-recipe-details h4 {
+        margin: 0 0 .5rem;
+        padding: 0;
+        font-size: 1rem;
+    }
+    .finder-recipe-details li + li { margin-top: .5rem; }
+    .finder-recipe-instructions {
+        border-inline-start: 1px solid var(--sustain-border);
+        padding-inline-start: 1rem;
+    }
+    @media (max-width: 600px) {
+        .finder-recipe-details { grid-template-columns: minmax(0, 1fr); }
+        .finder-recipe-instructions {
+            border-inline-start: 0;
+            border-block-start: 1px solid var(--sustain-border);
+            padding: 1rem 0 0;
+        }
     }
 </style>
 """
@@ -90,7 +125,7 @@ def render_find_recipe_page(request):
     if submission is not None:
         _submit_search(submission, state, targets, user)
 
-    _render_generated(state, user)
+    _render_generated(state, user, request["log_date"])
     _render_results(state)
 
     # shown under the matches so the user can ask for their own recipe if they don't like any of them (SCRUM-84)
@@ -114,19 +149,9 @@ def _search_html():
     )
     return f"""
         <form>
-            <div class="prompt">
-                <label>What do you feel like?
-                    <textarea name="craving" placeholder="Indian food but not too spicy, and make sure it&#39;s vegan"></textarea>
-                </label>
-                <button class="mic" type="button" aria-label="Speak your craving" title="Speak your craving">
-                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor"
-                        stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
-                        <rect x="9" y="2" width="6" height="12" rx="3"/>
-                        <path d="M19 10v1a7 7 0 0 1-14 0v-1 M12 18v4 M8 22h8"/>
-                    </svg>
-                </button>
-            </div>
-            <small class="voice-status" role="status"></small>
+            <label>What do you feel like?
+                <textarea name="craving" placeholder="e.g. Indian food with 60 g of protein and 300 kcal, ready in under 30 minutes"></textarea>
+            </label>
             <fieldset><legend>Which meal is it for?</legend>{rows}</fieldset>
             <small class="total" hidden></small>
             <button type="submit">Find recipes</button>
@@ -180,12 +205,15 @@ def _search(state, targets, user, craving):
         return
     with st.spinner("Finding recipes..."):
         filters = preference_parser.parse_preferences(craving, slot)
+        if error := recipe_finder.nutrition_target_error(filters):
+            st.error(error)
+            return
         query = recipe_finder.build_query(filters, budget, db.get_profile(user["id"]))
         results, widened, matches = recipe_finder.search(query, budget)
     recipe_finder.log_request(slot, craving, matches)
     state.update(
         query=query, results=results, widened=widened, visible=recipe_finder.RESULTS_SHOWN,
-        ai_used=bool(craving) and bool(os.environ.get("GROQ_API_KEY", "").strip()),
+        ai_used=bool(craving) and bool(preference_parser.get_api_key()),
         craving=craving, budget=budget, matches=matches, generated=None, generate_error=None,
     )
     # no recipe is close enough, so the AI makes one without the user asking again (SCRUM-31)
@@ -197,16 +225,23 @@ def _generate(state):
     if not preference_parser.get_api_key():
         state.update(generated=None, generate_error="AI recipes need a GROQ_API_KEY, so only the closest matches are shown.")
         return
-    with st.spinner("No close match, so the AI is writing a recipe for you..." if state["matches"] == 0
-                    else "Writing a recipe for you..."):
-        try:
-            recipe = recipe_generator.generate_recipe(state["craving"], state["slot"], state["budget"], state["query"])
-        except preference_parser.AIServiceError as error:
-            state.update(generated=None, generate_error=f"Could not make an AI recipe right now. {error}")
-            return
-    with st.spinner("Checking the nutrition with USDA..."):
-        recipe = recipe_verifier.verify_recipe(recipe, state["budget"])
-    state.update(generated=recipe, generate_error=None)
+    query = state["query"]
+    budget = recipe_finder.generation_budget(state["budget"], query)
+    try:
+        with st.spinner("Writing a recipe..."):
+            draft = recipe_generator.generate_recipe(state["craving"], state["slot"], budget, query)
+        with st.spinner("Checking ingredient nutrition with USDA..."):
+            recipe = recipe_verifier.verify_recipe(draft, budget)
+        same_ingredients = recipe["RecipeIngredientParts"] == draft["RecipeIngredientParts"] and all(
+            abs(final - original) <= 0.5
+            for final, original in zip(recipe["IngredientGrams"], draft["IngredientGrams"], strict=True)
+        )
+        with st.spinner("Finalizing cooking directions..."):
+            recipe = recipe_generator.write_final_steps(recipe, query, reuse_draft=same_ingredients)
+    except preference_parser.AIServiceError as error:
+        state.update(generated=None, generate_error=f"Could not make an AI recipe right now. {error}")
+        return
+    state.update(generated=recipe, generate_error=None, ingredient_substitutes={})
 
 
 # badge colour and icon for each USDA result (SCRUM-116)
@@ -218,31 +253,46 @@ BADGES = {
 }
 BADGE_HELP = (
     "Each ingredient is matched to a USDA FoodData Central food and its nutrition is added up by weight. "
-    "Verified: within 10% of this meal's calories. Adjusted: fits if you use a bit more or less of everything. "
+    "Verified: within 10% of this meal's calories. Adjusted: main ingredient quantities were updated to fit the budget. "
     "Off budget: too far from the meal's calories. Not verified: USDA couldn't check every ingredient."
 )
 
 
-def _render_verification(recipe):
-    check = recipe.get("Verification")
-    if not check:
-        return
-    color, icon = BADGES[check["status"]]
-    st.badge(check["label"], icon=icon, color=color, help=BADGE_HELP)
-    st.caption(check["reason"])
-    if check["ingredients"]:
-        with st.expander("How USDA checked this"):
-            ai = check["ai_estimate"]
-            st.caption(f"The AI's own estimate was {round(ai['calories']):,} kcal · P {round(ai['protein_g'])}g · "
-                       f"C {round(ai['carbs_g'])}g · F {round(ai['fat_g'])}g.")
-            st.table([
-                {"Ingredient": row["ingredient"], "Grams": row["grams"], "USDA food": row["usda_food"],
-                 "kcal": "" if row["calories"] is None else row["calories"]}
-                for row in check["ingredients"]
-            ])
+def _render_ingredient_substitutes(recipe, index, state):
+    key = f"finder_substitutes_{recipe['RecipeId']}_{index}"
+    suggestions = state.setdefault("ingredient_substitutes", {})
+    if st.button("I don't have this", key=key):
+        try:
+            with st.spinner("Finding alternatives..."):
+                suggestions[index] = recipe_generator.suggest_substitutes(recipe, index, state["budget"], state["query"])
+        except preference_parser.AIServiceError as error:
+            st.error(f"Could not find alternatives. {error}")
+    if index in suggestions:
+        if not suggestions[index]:
+            st.info("No suitable alternatives found.")
+        for item in suggestions[index]:
+            st.text(f"{item['quantity']} {item['name']}")
+            st.text(item["note"])
 
 
-def _render_generated(state, user):
+def _render_verification_details(check, recipe, state):
+    with st.expander("How USDA checked this"):
+        ai = check["ai_estimate"]
+        st.caption(f"The AI's own estimate was {round(ai['calories']):,} kcal · P {round(ai['protein_g'])}g · "
+                   f"C {round(ai['carbs_g'])}g · F {round(ai['fat_g'])}g.")
+        widths = [3, 1, 5, 1]
+        for column, heading in zip(st.columns(widths), ("Ingredient", "Grams", "USDA food", "kcal")):
+            column.caption(heading)
+        for index, row in enumerate(check["ingredients"]):
+            ingredient, grams, food, calories = st.columns(widths, vertical_alignment="center")
+            with ingredient.popover(row["ingredient"], type="tertiary", icon=":material/swap_horiz:"):
+                _render_ingredient_substitutes(recipe, index, state)
+            grams.text(f"{row['grams']:g}")
+            food.text(row["usda_food"])
+            calories.text("—" if row["calories"] is None else f"{row['calories']:.1f}")
+
+
+def _render_generated(state, user, log_date):
     if state.get("generate_error"):
         st.warning(state["generate_error"])
     recipe = state.get("generated")
@@ -261,15 +311,64 @@ def _render_generated(state, user):
             f'P {round(recipe["ProteinContent"])}g · C {round(recipe["CarbohydrateContent"])}g · '
             f'F {round(recipe["FatContent"])}g · {minutes} min</div>'
         )
-        _render_verification(recipe)
-        with st.expander("Ingredients and steps"):
-            for quantity, part in zip(recipe["RecipeIngredientQuantities"], recipe["RecipeIngredientParts"]):
-                st.markdown(f"- {quantity} {part}")
-            for number, step in enumerate(recipe["RecipeInstructions"], start=1):
-                st.markdown(f"{number}. {step}")
-        if st.button("Save recipe", key="finder_save_generated", icon=":material/bookmark:"):
-            db.save_recipe(user["id"], recipe["RecipeId"], recipe)
-            st.toast("Recipe saved.")
+        check = recipe.get("Verification")
+        if check:
+            color, icon = BADGES[check["status"]]
+            st.badge(check["label"], icon=icon, color=color, help=BADGE_HELP)
+            st.caption(check["reason"])
+            if check["status"] != "unverified":
+                misses = recipe_finder.generated_target_misses(recipe, state["query"])
+                if misses:
+                    st.caption(f"Nutrition targets missed ({'; '.join(misses)}).")
+        with st.expander("Ingredients and steps", expanded=True):
+            ingredients = "".join(
+                f"<li>{escape(f'{quantity} {part}')}</li>"
+                for quantity, part in zip(recipe["RecipeIngredientQuantities"], recipe["RecipeIngredientParts"])
+            )
+            instructions = "".join(f"<li>{escape(str(step))}</li>" for step in recipe["RecipeInstructions"])
+            st.html(
+                '<div class="finder-recipe-details">'
+                f'<section><h4>Ingredients</h4><ul>{ingredients}</ul></section>'
+                '<section class="finder-recipe-instructions">'
+                f'<h4>Instructions</h4><ol>{instructions}</ol></section>'
+                '</div>'
+            )
+        if check and check["ingredients"]:
+            _render_verification_details(check, recipe, state)
+        recipe_id = recipe["RecipeId"]
+        saved = state.get("saved_generated_recipe_id") == recipe_id
+        actions = st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center")
+        save_controls = actions.container(key="finder_recipe_saved" if saved else "finder_recipe_unsaved", width="content")
+        if save_controls.button(
+            "Recipe Saved" if saved else "Save recipe",
+            key="finder_save_generated",
+            icon=":material/check:" if saved else ":material/bookmark:",
+            type="primary",
+        ):
+            if saved:
+                db.remove_saved_recipe(user["id"], recipe_id)
+                state.pop("saved_generated_recipe_id", None)
+            else:
+                db.save_recipe(user["id"], recipe_id, recipe)
+                state["saved_generated_recipe_id"] = recipe_id
+            st.rerun()
+        slot = state["slot"]
+        if actions.button(
+            "Add to diary",
+            key="finder_add_to_diary",
+            icon=":material/post_add:",
+            type="primary",
+        ):
+            entries, missing = recipe_verifier.diary_ingredients(recipe)
+            if missing:
+                st.error(f"Could not add this recipe because nutrition is unavailable for {', '.join(missing)}.")
+                return
+            db.add_food_entries(user["id"], log_date, slot, entries)
+            message = f"Added {len(entries)} ingredients to {'Snacks' if slot == 'Snack' else slot}."
+            st.session_state["finder_diary_confirmation"] = (slot, message)
+            st.session_state.pop("meal_request", None)
+            st.session_state.pop(STATE_KEY, None)
+            st.rerun()
 
 
 def _render_results(state):
