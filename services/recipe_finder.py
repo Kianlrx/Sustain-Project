@@ -3,6 +3,7 @@
 # the slot's share of the day's calories.
 
 import logging
+from math import isclose
 
 from services import preference_parser, recipe_search
 
@@ -21,6 +22,7 @@ SPLIT_STEP = 5
 CALORIE_TOLERANCE = 0.10
 MACRO_TOLERANCE = 0.15
 MACRO_COLUMNS = {"protein_g": "ProteinContent", "carbs_g": "CarbohydrateContent", "fat_g": "FatContent"}
+MACRO_ARGUMENTS = {"protein_g": "protein", "carbs_g": "carbs", "fat_g": "fat"}
 
 FALLBACK_CALORIE_RANGE = (0.6, 1.1)
 POOL_SIZE = 60  # recipes fetched from the database before ranking
@@ -59,10 +61,37 @@ def slot_budget(targets, split, slot):
     return budget
 
 
+def nutrition_target_error(filters):
+    """Explain when the requested macros alone exceed the requested calories."""
+    calories = filters.get("calories")
+    if calories is None:
+        return None
+
+    required = 0
+    details = []
+    for key, name, kcal_per_gram in (
+        ("protein_g", "protein", 4), ("carbs_g", "carbohydrates", 4), ("fat_g", "fat", 9),
+    ):
+        grams = filters.get(key)
+        if grams:
+            required += grams * kcal_per_gram
+            details.append(f"{grams:g} g of {name} at {kcal_per_gram} kcal per gram")
+
+    if required > calories and not isclose(required, calories, rel_tol=1e-12):
+        return (
+            f"These nutrition targets aren't possible. {' + '.join(details)} "
+            f"requires {required:g} kcal in total, but you requested {calories:g} kcal. "
+            "Increase the calorie target or lower the macro targets."
+        )
+    return None
+
+
 def _checked_macros(budget, query):
-    # macros the user asked to change, like high protein, are not held to the budget
+    # Explicit nutrition targets and macro preferences take priority over the default macro split.
     query = query or {}
-    if query.get("macro_preferences"):
+    if query.get("macro_preferences") or query.get("Calories", {}).get("explicit") or any(
+        column in query for column in MACRO_COLUMNS.values()
+    ):
         return {}
     macros = {key: column for key, column in MACRO_COLUMNS.items() if key in budget}
     # keto swaps carbs for fat on purpose, so only protein is checked
@@ -74,9 +103,16 @@ def _checked_macros(budget, query):
 
 def passes_threshold(recipe, budget, query=None):
     """True if the recipe is close enough to the meal's budget to count as a match (SCRUM-30)."""
-    # calories must be within 10% of the meal's budget
-    if abs(recipe["Calories"] - budget["calories"]) > budget["calories"] * CALORIE_TOLERANCE:
+    query = query or {}
+    calories = query.get("Calories", {})
+    calorie_range = (calories["min"], calories["max"]) if calories.get("explicit") else _around(
+        budget["calories"], CALORIE_TOLERANCE
+    )
+    if not calorie_range[0] <= recipe["Calories"] <= calorie_range[1]:
         return False
+    for column in MACRO_COLUMNS.values():
+        if column in query and not query[column]["min"] <= recipe[column] <= query[column]["max"]:
+            return False
     for key, column in _checked_macros(budget, query).items():
         # each macro must be within 15% of the meal's budget
         if abs(recipe[column] - budget[key]) > budget[key] * MACRO_TOLERANCE:
@@ -91,10 +127,11 @@ def _around(value, tolerance):
 def find_matches(query, budget, db_path=None):
     """Recipes that pass the threshold, best first. An empty list means a no-match."""
     db_path = db_path or recipe_search.DB_PATH
-    ranges = {"calories": _around(budget["calories"], CALORIE_TOLERANCE)}
-    names = {"protein_g": "protein", "carbs_g": "carbs", "fat_g": "fat"}
+    calories = query["Calories"]
+    ranges = {"calories": (calories["min"], calories["max"]) if calories.get("explicit")
+              else _around(budget["calories"], CALORIE_TOLERANCE)}
     for key in _checked_macros(budget, query):
-        ranges[names[key]] = _around(budget[key], MACRO_TOLERANCE)
+        ranges[MACRO_ARGUMENTS[key]] = _around(budget[key], MACRO_TOLERANCE)
     found = recipe_search.find_recipes(limit=POOL_SIZE, db_path=db_path, **_find_args(query), **ranges)
     matches = [recipe for recipe in found.to_dict("records") if passes_threshold(recipe, budget, query)]
     matches.sort(key=lambda recipe: fit_score(recipe, query))
@@ -146,14 +183,56 @@ def build_query(filters, budget, profile=None):
     if exclusions:
         query["exclude_words"] = {"columns": EXCLUSION_COLUMNS, "words": exclusions}
     query["SkillLevel"] = {"max": recipe_search.SKILL_LEVELS.index(skill) + 1}
-    target = budget["calories"]
-    margin = target * preference_parser.NUMERIC_TOLERANCE
-    query["Calories"] = {"min": target - margin, "max": target + margin, "target": target}
+    requested_calories = filters.get("calories")
+    target = budget["calories"] if requested_calories is None else requested_calories
+    query["Calories"] = _target_range(target, preference_parser.NUMERIC_TOLERANCE)
+    if requested_calories is not None:
+        query["Calories"]["explicit"] = True
+    for key, column in MACRO_COLUMNS.items():
+        if filters.get(key) is not None:
+            query[column] = _target_range(filters[key], MACRO_TOLERANCE)
     # flavours and cooking styles have no column, so they only push matching names up the list
     boost = filters["flavors"] + filters["preparation"]
     if boost:
         query["rank_boost_words"] = boost
     return query
+
+
+def _target_range(target, tolerance):
+    margin = target * tolerance
+    return {"min": target - margin, "max": target + margin, "target": target}
+
+
+def generation_budget(budget, query):
+    """Use explicit nutrition targets when generating and verifying a recipe."""
+    macros = {key: query[column]["target"] for key, column in MACRO_COLUMNS.items() if column in query}
+    if query["Calories"].get("explicit") or macros:
+        return {"calories": query["Calories"]["target"], **macros}
+    return budget
+
+
+def generated_target_misses(recipe, query):
+    """Describe which requested nutrition targets the USDA totals missed."""
+    calories = recipe["Calories"]
+    target = query["Calories"]
+    tolerance = preference_parser.NUMERIC_TOLERANCE if target.get("explicit") else CALORIE_TOLERANCE
+    low, high = _around(target["target"], tolerance)
+    misses = []
+    if not low <= calories <= high:
+        misses.append(f"{calories:g} kcal instead of about {target['target']:g} kcal")
+    for key, column in MACRO_COLUMNS.items():
+        if column in query and not query[column]["min"] <= recipe[column] <= query[column]["max"]:
+            nutrient = MACRO_ARGUMENTS[key]
+            misses.append(f"{recipe[column]:g} g {nutrient} instead of about {query[column]['target']:g} g")
+
+    preferences = query.get("macro_preferences", {})
+    if preferences.get("high_protein") and recipe["ProteinContent"] * 400 < calories * 30:
+        misses.append("protein provided less than 30% of calories")
+    if preferences.get("low_carb") and recipe["CarbohydrateContent"] * 400 >= calories * 26:
+        misses.append("carbohydrates provided 26% or more of calories")
+    if preferences.get("low_fat") and recipe["FatContent"] * 900 > calories * 30:
+        misses.append("fat provided more than 30% of calories")
+    return misses
 
 
 def _find_args(query):
@@ -171,14 +250,22 @@ def _find_args(query):
         "skill": skill,
         "near_calories": query["Calories"]["target"],
         "max_cook_minutes": query.get("CookTime", {}).get("max_minutes"),
+        **{
+            MACRO_ARGUMENTS[key]: (query[column]["min"], query[column]["max"])
+            for key, column in MACRO_COLUMNS.items() if column in query
+        },
         **query.get("macro_preferences", {}),
     }
 
 
 def fit_score(recipe, query):
-    """Rank by calorie fit and requested flavour or preparation matches."""
+    """Rank by nutrition fit and requested flavour or preparation matches."""
     target = max(query["Calories"]["target"], 1)
     score = abs(recipe["Calories"] - target) / target
+    for column in MACRO_COLUMNS.values():
+        if column in query:
+            target = query[column]["target"]
+            score += abs(recipe[column] - target) / max(target, 1)
     name = str(recipe.get("Name", "")).lower()
     for word in query.get("rank_boost_words", []):
         if word in name:
@@ -194,7 +281,7 @@ def run_query(query, db_path=None):
     strict = recipe_search.find_recipes(calories=calorie_range, limit=POOL_SIZE, db_path=db_path, **args)
     recipes = strict.to_dict("records")
     recipes.sort(key=lambda recipe: fit_score(recipe, query))
-    if len(recipes) >= RESULTS_SHOWN:
+    if len(recipes) >= RESULTS_SHOWN or query["Calories"].get("explicit"):
         return recipes[:MAX_RESULTS], False
 
     target = query["Calories"]["target"]

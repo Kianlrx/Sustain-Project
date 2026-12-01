@@ -11,6 +11,7 @@ SAMPLE = {
     "cuisines": ["thai"], "flavors": ["spicy"], "preparation": [],
     "meal_category": "Dinner", "diets": ["Vegan"], "exclusions": ["peanut"],
     "max_cook_minutes": 20,
+    "calories": None, "protein_g": None, "carbs_g": None, "fat_g": None,
     "low_effort": False, "high_protein": False, "low_carb": False, "low_fat": False,
 }
 

@@ -17,6 +17,7 @@ DIETS = ["Vegetarian", "Vegan", "Keto"]
 MEAL_CATEGORIES = ["Breakfast", "Lunch", "Dinner", "Snack", "Dessert", "Any"]
 MACRO_PREFERENCES = ("high_protein", "low_carb", "low_fat")
 BOOLEAN_PREFERENCES = ("low_effort", *MACRO_PREFERENCES)
+NUTRITION_TARGETS = ("calories", "protein_g", "carbs_g", "fat_g")
 
 # Instructions sent to the model along with every craving.
 SYSTEM_PROMPT = """You turn a person's description of what they feel like eating into search filters for a recipe database.
@@ -34,6 +35,11 @@ Only use what the person says. Never add preferences they did not mention.
 - high_protein: true if they ask for high protein. At least 30% of recipe calories must come from protein.
 - low_carb: true if they ask for low carb. Less than 26% of recipe calories must come from carbohydrates.
 - low_fat: true if they ask for low fat. No more than 30% of recipe calories may come from fat.
+- calories, protein_g, carbs_g, fat_g: numeric per-serving targets in kcal or grams, respectively.
+  Treat "300kcals", "300 kcal", and "300 calories" as 300 kcal. Accept decimals and units with or without spaces.
+  For "a meal with 60g protein and 300kcals", return calories: 300, protein_g: 60, carbs_g: null, fat_g: null.
+  Use null for any nutrient without a numeric target. Do not infer nutrition from ingredients or qualitative preferences.
+  Only set the high_protein, low_carb or low_fat flags if the user separately asks for them in words.
 
 If they both want and avoid something, e.g. "spicy but no spice", leave it out of flavors and keep the exclusions.
 Default each boolean to false unless the user asks for it. If the text is not about food, return empty lists, Any, null, and false booleans."""
@@ -51,11 +57,12 @@ FILTER_SCHEMA = {
         "diets": {"type": "array", "items": {"type": "string", "enum": DIETS}},
         "exclusions": WORD_LIST,
         "max_cook_minutes": {"type": ["integer", "null"]},
+        **{key: {"type": ["number", "null"]} for key in NUTRITION_TARGETS},
         **{key: {"type": "boolean"} for key in BOOLEAN_PREFERENCES},
     },
     "required": [
         "cuisines", "flavors", "preparation", "meal_category",
-        "diets", "exclusions", "max_cook_minutes", *BOOLEAN_PREFERENCES,
+        "diets", "exclusions", "max_cook_minutes", *NUTRITION_TARGETS, *BOOLEAN_PREFERENCES,
     ],
     "additionalProperties": False,
 }
@@ -94,7 +101,7 @@ def request_filters(prompt):
     return ask_model(SYSTEM_PROMPT, prompt, "recipe_filters", FILTER_SCHEMA)
 
 
-def ask_model(system_prompt, prompt, schema_name, schema, timeout=TIMEOUT_SECONDS, max_tokens=None):
+def ask_model(system_prompt, prompt, schema_name, schema, timeout=TIMEOUT_SECONDS, max_tokens=None, *, attempts=MAX_ATTEMPTS):
     """Send a prompt to the model and return its JSON answer as a dict."""
     api_key = get_api_key()
     if not api_key:
@@ -127,7 +134,7 @@ def ask_model(system_prompt, prompt, schema_name, schema, timeout=TIMEOUT_SECOND
         },
     )
 
-    for attempt in range(1, MAX_ATTEMPTS + 1):
+    for attempt in range(1, attempts + 1):
         _wait_for_rate_limit()
         wait = 2 ** attempt  # wait 2 seconds, then 4, before trying again
         try:
@@ -145,8 +152,10 @@ def ask_model(system_prompt, prompt, schema_name, schema, timeout=TIMEOUT_SECOND
             last_error = error  # no connection, or the request timed out
         except (UnicodeDecodeError, json.JSONDecodeError) as error:
             raise AIServiceError("AI service returned an invalid response.") from error
-        if attempt < MAX_ATTEMPTS:
+        if attempt < attempts:
             time.sleep(wait)
+    if isinstance(last_error, HTTPError) and last_error.code == 429:
+        raise AIServiceError("The AI service is busy. Try again shortly.") from last_error
     raise AIServiceError("Could not get an answer from the AI service.") from last_error
 
 
@@ -196,6 +205,7 @@ def default_filters(meal_category="Any"):
         "meal_category": meal_category,
         "diets": [], "exclusions": [],
         "max_cook_minutes": None,
+        **dict.fromkeys(NUTRITION_TARGETS),
         **dict.fromkeys(BOOLEAN_PREFERENCES, False),
     }
 
@@ -218,6 +228,10 @@ def clean_filters(raw, meal_category="Any"):
         filters["max_cook_minutes"] = minutes
     for key in BOOLEAN_PREFERENCES:
         filters[key] = raw.get(key) is True
+    for key in NUTRITION_TARGETS:
+        value = raw.get(key)
+        if type(value) in (int, float) and 0 <= value <= 100_000 and (value > 0 or key != "calories"):
+            filters[key] = value
 
     # Something can't be wanted and avoided at once ("spicy but no spice"), so avoiding wins.
     # Words are compared by their first 4 letters so "spicy" matches "spice".

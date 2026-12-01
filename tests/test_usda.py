@@ -85,6 +85,14 @@ class USDAFoodParsingTests(unittest.TestCase):
             with self.assertRaises(USDAError):
                 search_foods("apple")
 
+    def test_search_filters_the_bad_chilli_powder_record_by_id(self):
+        response = io.BytesIO(json.dumps({"foods": [
+            {"fdcId": 1958531, "description": "CHILLI POWDER"},
+            {"fdcId": 171319, "description": "Spices, chili powder"},
+        ]}).encode("utf-8"))
+        with patch("services.usda.urlopen", return_value=response):
+            self.assertEqual([food["fdc_id"] for food in search_foods("chilli powder")], ["171319"])
+
 
 if __name__ == "__main__":
     unittest.main()

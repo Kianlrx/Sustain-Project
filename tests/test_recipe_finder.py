@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -7,7 +8,7 @@ from unittest.mock import patch
 import pandas as pd
 from streamlit.testing.v1 import AppTest
 
-from services import db, recipe_finder, recipe_search
+from services import db, preference_parser, recipe_finder, recipe_search
 from services.preference_parser import AIServiceError, default_filters
 
 APP = str(Path(__file__).resolve().parents[1] / "app.py")
@@ -117,6 +118,25 @@ class QueryTests(unittest.TestCase):
         self.assertEqual(query["SkillLevel"], {"max": 3})
         self.assertNotIn("Vegan", recipe_finder.build_query(default_filters(), self.budget, None))
 
+    def test_nutrition_validation_adds_calories_from_all_macros(self):
+        filters = {"calories": 200, "protein_g": 30, "carbs_g": 10, "fat_g": 5}
+        self.assertIn("205 kcal", recipe_finder.nutrition_target_error(filters))
+        self.assertIsNone(recipe_finder.nutrition_target_error(dict(filters, calories=205)))
+        self.assertIsNone(recipe_finder.nutrition_target_error(dict(filters, calories=None)))
+
+    def test_generated_targets_check_usda_calories_and_macro_ratios(self):
+        query = recipe_finder.build_query(
+            dict(default_filters(), calories=622, high_protein=True, low_fat=True), self.budget
+        )
+        misses = recipe_finder.generated_target_misses(
+            {"Calories": 408, "ProteinContent": 33, "FatContent": 19}, query,
+        )
+        self.assertEqual(misses, ["408 kcal instead of about 622 kcal", "fat provided more than 30% of calories"])
+        self.assertEqual(
+            recipe_finder.generated_target_misses({"Calories": 622, "ProteinContent": 50, "FatContent": 16}, query),
+            [],
+        )
+
 
 class SearchTests(unittest.TestCase):
     def setUp(self):
@@ -158,6 +178,24 @@ class SearchTests(unittest.TestCase):
         results, widened = recipe_finder.run_query(query, db_path=self.db_path)
         self.assertEqual([row["RecipeId"] for row in results], [1, 2])
         self.assertFalse(widened)
+
+    @patch("services.preference_parser.request_filters", return_value={"calories": 300, "protein_g": 60})
+    def test_numeric_craving_targets_override_default_budget(self, parse):
+        candidates = pd.DataFrame([
+            recipe(1, "Requested nutrition", ["tofu"], 300, protein=60, carbs=5, fat=2),
+            recipe(2, "Too little protein", ["tofu"], 300, protein=30),
+            recipe(3, "Too many calories", ["tofu"], 360, protein=60),
+        ])
+        recipe_search.save_database(recipe_search.add_tags(candidates), db_path=self.db_path)
+        prompt = "I want a meal with 60g protein and 300kcals"
+        filters = preference_parser.parse_preferences(prompt, "Dinner")
+        parse.assert_called_once_with(prompt)
+        query = recipe_finder.build_query(filters, self.budget)
+        results, widened, matches = recipe_finder.search(query, self.budget, self.db_path)
+        self.assertEqual([row["RecipeId"] for row in results], [1])
+        self.assertFalse(widened)
+        self.assertEqual(matches, 1)
+        self.assertEqual(recipe_finder.generation_budget(self.budget, query), {"calories": 300, "protein_g": 60})
 
     def test_requested_macro_shares_apply_even_to_wider_calorie_matches(self):
         candidates = pd.DataFrame([
@@ -247,11 +285,12 @@ class ThresholdTests(unittest.TestCase):
 
 
 AI_RECIPE = {
-    "RecipeId": "ai-test", "Name": "Lentil Bowl", "RecipeCategory": "Dinner", "CookTime": "PT20M",
+    "RecipeId": "ai-test", "Name": "Lentil Bowl", "RecipeCategory": "Dinner", "CookTime": "PT20M", "Keywords": [],
     "RecipeIngredientQuantities": ["100 g"], "RecipeIngredientParts": ["lentils"],
     "RecipeInstructions": ["Boil the lentils."], "IngredientGrams": [170], "IngredientUSDANames": ["Lentils, raw"],
     "Calories": 600.0, "ProteinContent": 45.0,
-    "CarbohydrateContent": 60.0, "FatContent": 18.0, "Source": "AI", "Verified": False,
+    "CarbohydrateContent": 60.0, "FatContent": 18.0, "FiberContent": 8.0, "CholesterolContent": 0.0,
+    "Source": "AI", "Verified": False,
 }
 
 
@@ -320,14 +359,70 @@ class FindRecipePageTests(unittest.TestCase):
         self.assertFalse(self.app.exception, [e.message for e in self.app.exception])
 
     @patch.dict("os.environ", {"GROQ_API_KEY": "test-key"})
-    @patch("services.preference_parser.request_filters", return_value=default_filters("Dinner"))
+    @patch("services.preference_parser.request_filters", return_value={
+        "calories": 622, "high_protein": True, "low_fat": True, "cuisines": ["Indian"],
+    })
+    @patch("services.recipe_finder.search", return_value=([], False, 0))
     @patch("services.recipe_generator.generate_recipe", return_value=AI_RECIPE)
+    @patch("services.recipe_verifier.verify_recipe")
+    @patch("services.preference_parser.ask_model", return_value={
+        "steps": [
+            {"direction": "Simmer the lentils in the pan until tender.", "ingredient_ids": [1]},
+            {"direction": "Serve warm.", "ingredient_ids": []},
+        ],
+    })
+    def test_generation_shows_recipe_when_usda_cannot_match_an_ingredient(self, rewrite, verify, generate, _search, _parse):
+        reason = "No USDA match for low-fat paneer, so this uses the AI's estimate."
+        verify.return_value = dict(AI_RECIPE, Verification={
+            "status": "unverified", "label": "Not verified", "reason": reason, "ingredients": [],
+        })
+        self.search_for("high protein low fat indian food")
+        generate.assert_called_once()
+        verify.assert_called_once()
+        rewrite.assert_called_once()
+        self.assertIn("AI recipe for you", [heading.value for heading in self.app.subheader])
+        self.assertIn(reason, [caption.value for caption in self.app.caption])
+
+    @patch("services.preference_parser.request_filters", return_value={"protein_g": 100, "calories": 200})
+    @patch("services.recipe_finder.search")
+    @patch("services.recipe_generator.generate_recipe")
+    def test_impossible_nutrition_targets_show_error_before_search(self, generate, search, _parse):
+        self.search_for("A recipe with 100g protein and 200kcals")
+        self.assertIn("100 g of protein at 4 kcal per gram", self.app.error[0].value)
+        self.assertIn("400 kcal", self.app.error[0].value)
+        self.assertIn("200 kcal", self.app.error[0].value)
+        search.assert_not_called()
+        generate.assert_not_called()
+
+    @patch.dict("os.environ", {"GROQ_API_KEY": "test-key"})
+    @patch("services.preference_parser.request_filters", return_value=default_filters("Dinner"))
+    @patch("services.recipe_generator.generate_recipe", return_value=dict(
+        AI_RECIPE,
+        RecipeIngredientParts=["lentils", "water"],
+        RecipeIngredientQuantities=["170 g", "50 ml"],
+        IngredientGrams=[170, 50],
+        IngredientUSDANames=["Lentils, raw", "water"],
+    ))
     @patch("services.recipe_verifier.usda.search_raw_foods", return_value=[{
         "fdcId": 1, "description": "Lentils, raw",
         "foodNutrients": [{"nutrientId": 1008, "value": 352}, {"nutrientId": 1003, "value": 25}],
     }])
     @patch("services.recipe_verifier.preference_parser.ask_model", side_effect=AIServiceError("no AI in tests"))
     def test_no_match_makes_an_ai_recipe_by_itself(self, _match, _usda, generate, _filters):
+        def model_answer(_system, _prompt, schema, *_args, **_kwargs):
+            if schema == "final_recipe_steps":
+                return {
+                    "steps": [
+                        {"direction": "Bring the water to a boil.", "ingredient_ids": [2]},
+                        {"direction": "Add the lentils and simmer until tender.", "ingredient_ids": [1]},
+                    ],
+                }
+            raise AIServiceError("no AI match in tests")
+
+        _match.side_effect = model_answer
+        user_id = db.check_login("joe", "secret1")["id"]
+        log_date = date(2025, 1, 15)
+        self.app.date_input(key=f"diary_date_picker_{user_id}").set_value(log_date).run()
         # the test recipes have 30g protein, far from this meal's 45g budget, so nothing matches
         self.search_for("lentils")
         generate.assert_called_once()
@@ -339,9 +434,39 @@ class FindRecipePageTests(unittest.TestCase):
         self.assertEqual(generated["Verification"]["ingredients"][0]["usda_food"], "Lentils, raw")
         self.assertEqual(generated["Verification"]["ai_estimate"]["calories"], 600.0)
 
+        with patch("services.preference_parser.ask_model", return_value={"alternatives": [
+            {"name": "lentils", "quantity": "170 g", "note": "Cook as written."},
+            {"name": "split peas", "quantity": "170 g", "note": "Simmer until tender."},
+        ]}) as suggest:
+            self.click(self.app.button(key="finder_substitutes_ai-test_0"))
+        self.assertEqual(suggest.call_args.args[2], "ingredient_substitutes")
+        self.assertIn("170 g split peas", [item.value for item in self.app.text])
+        self.assertNotIn("170 g lentils", [item.value for item in self.app.text])
+
         self.click(self.app.button(key="finder_save_generated"))
-        user_id = db.check_login("joe", "secret1")["id"]
+        saved_button = self.app.button(key="finder_save_generated")
+        self.assertEqual(saved_button.label, "Recipe Saved")
         self.assertEqual(db.get_saved_recipes(user_id)[0]["Name"], "Lentil Bowl")
+
+        self.click(saved_button)
+        self.assertEqual(self.app.button(key="finder_save_generated").label, "Save recipe")
+        self.assertEqual(db.get_saved_recipes(user_id), [])
+
+        self.click(self.app.button(key="finder_add_to_diary"))
+        self.assertNotIn("meal_request", self.app.session_state)
+        self.assertTrue(self.app.session_state["diary_meal_expanded_dinner"])
+        self.assertEqual(self.app.date_input(key=f"diary_date_picker_{user_id}").value, log_date)
+        entries = db.get_food_entries(user_id, log_date.isoformat())
+        self.assertEqual(
+            [(entry["meal_slot"], entry["food_name"], entry["quantity_unit"]) for entry in entries],
+            [("Dinner", "lentils", "g"), ("Dinner", "water", "g")],
+        )
+        lentils, water = generated["IngredientGrams"]
+        self.assertAlmostEqual(entries[0]["quantity"], lentils)
+        self.assertEqual(entries[1]["quantity"], water)
+        self.assertEqual(water, 50)
+        self.assertIn(f"{lentils:g} g lentils", generated["RecipeInstructions"][1])
+        self.assertEqual([entry["calories"] for entry in entries], [round(lentils * 3.52), 0])
 
     @patch.dict("os.environ", {"GROQ_API_KEY": "test-key"})
     @patch("services.preference_parser.request_filters", return_value=default_filters("Dinner"))

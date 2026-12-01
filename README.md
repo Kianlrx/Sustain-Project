@@ -90,7 +90,6 @@ Each AI recipe is then checked against USDA FoodData Central. Every ingredient i
 - `.gitignore` excludes the local database, Python cache files, virtual environment, and downloaded data.
 - The Diary supports manual food entry and USDA food lookup. Barcode scanning is not currently available.
 - Recipe craving input and saved-recipe storage are present, but recipe matching is not yet connected.
-- Voice input uses browser speech recognition. It requires a supported browser and microphone permission.
 
 ## Run tests
 
