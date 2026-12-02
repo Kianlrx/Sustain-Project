@@ -144,6 +144,7 @@ class UsdaToDiaryTests(DatabaseTestCase):
 def recipe(recipe_id, name, parts, keywords, cook_time="PT20M"):
     return {
         "RecipeId": recipe_id, "Name": name, "RecipeCategory": "Test",
+        "CookTime": cook_time,
         "Keywords": keywords, "Images": [], "RecipeIngredientParts": parts,
         "RecipeIngredientQuantities": ["1"] * len(parts), "RecipeInstructions": ["Mix it."],
         "DatePublished": pd.Timestamp("2020-01-01", tz="UTC"), "Calories": 400.0,
@@ -157,6 +158,8 @@ RECIPES = pd.DataFrame([
     recipe(2, "Peanut Rice", ["rice", "peanuts"], ["< 30 Mins"]),
     recipe(3, "Chicken Rice", ["chicken", "rice"], ["< 30 Mins"]),
     recipe(4, "Slow Bean Chili", ["beans", "tomatoes"], ["< 4 Hours"], cook_time="PT3H30M"),
+    recipe(5, "Tomato Lentils", ["lentils", "tomatoes"], ["Dinner"], "PT31M30S"),
+    recipe(6, "Roasted Chickpeas", ["chickpeas"], ["Dinner"], "PT32M"),
 ])
 
 
@@ -186,8 +189,9 @@ class CravingToRecipesTests(unittest.TestCase):
             "cuisines": [], "flavors": [], "preparation": [], "meal_category": "Any",
             "diets": ["Vegan"], "exclusions": ["peanut"], "max_cook_minutes": 30,
         })
-        # vegan, no peanuts and under 30 minutes leaves only the lentil stew
-        self.assertEqual(self.search("quick vegan dinner, no peanuts"), ["Lentil Stew"])
+        self.assertCountEqual(
+            self.search("quick vegan dinner, no peanuts"), ["Lentil Stew", "Tomato Lentils"],
+        )
 
     def test_ai_outage_still_returns_recipes(self, urlopen, sleep):
         urlopen.side_effect = TimeoutError()

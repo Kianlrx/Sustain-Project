@@ -1,0 +1,169 @@
+<style>
+  #vg-tooltip-element:has(.sustain-intake-tooltip) {
+    box-sizing: border-box;
+    color-scheme: light;
+    width: min(188px, calc(100vw - 20px));
+    max-width: none;
+    padding: 8px;
+    border: 1px solid var(--sustain-border-strong);
+    border-radius: 8px;
+    background: var(--sustain-surface);
+    color: var(--sustain-text);
+    box-shadow: var(--sustain-popover-shadow);
+    font: inherit;
+    pointer-events: none;
+  }
+  #vg-tooltip-element:has(.sustain-intake-tooltip[data-color-scheme="dark"]) {
+    color-scheme: dark;
+  }
+  .sustain-intake-tooltip {
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.35;
+  }
+  .sustain-intake-tooltip .intake-total {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 5px;
+    margin: 6px 0;
+  }
+  .sustain-intake-tooltip .intake-total strong {
+    font-size: 17px;
+    font-weight: 700;
+  }
+  .sustain-intake-tooltip .intake-total small {
+    font-size: 10px;
+    color: var(--sustain-secondary);
+  }
+  .sustain-intake-tooltip time,
+  .sustain-intake-tooltip .intake-secondary { color: var(--sustain-secondary); }
+  .sustain-intake-tooltip .intake-coverage { margin-top: 2px; font-size: 10px; }
+  .sustain-intake-tooltip .intake-track {
+    display: flex;
+    height: 4px;
+    overflow: hidden;
+    border-radius: 999px;
+    background: var(--sustain-border-strong);
+  }
+  .sustain-intake-tooltip .intake-macros {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) max-content max-content;
+    align-items: center;
+    gap: 5px;
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px solid var(--sustain-border);
+  }
+  .sustain-intake-tooltip .intake-label {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    overflow-wrap: anywhere;
+  }
+  .sustain-intake-tooltip .intake-dot { width: 6px; height: 6px; border-radius: 50%; flex: none; }
+  .sustain-intake-tooltip .intake-value { text-align: right; white-space: nowrap; }
+  .sustain-intake-tooltip .intake-value.intake-secondary { font-size: 10px; }
+</style>
+<script data-insights-tooltip>
+(() => {
+  const script = document.currentScript;
+  const tooltipId = "vg-tooltip-element";
+
+  const dateFormat = new Intl.DateTimeFormat("en-GB", {
+    weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone: "UTC"
+  });
+  const monthFormat = new Intl.DateTimeFormat("en-GB", {
+    month: "long", year: "numeric", timeZone: "UTC"
+  });
+  const shortDateFormat = new Intl.DateTimeFormat("en-GB", {
+    day: "numeric", month: "short", year: "numeric", timeZone: "UTC"
+  });
+  const numberFormat = new Intl.NumberFormat("en-GB", {maximumFractionDigits: 0});
+  const gramsFormat = new Intl.NumberFormat("en-GB", {maximumFractionDigits: 1});
+  const macros = [
+    {label: "Protein", color: "var(--intake-protein)", factor: 4},
+    {label: "Carbohydrates", color: "var(--intake-carbs)", factor: 4},
+    {label: "Fat", color: "var(--intake-fat)", factor: 9}
+  ];
+
+  function append(parent, tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text) node.textContent = text;
+    parent.append(node);
+    return node;
+  }
+
+  function enhance(tooltip) {
+    // The intake date label identifies this chart's tooltip in Vega's shared popover.
+    const fields = new Map(
+      Array.from(tooltip.querySelectorAll("tr"), row =>
+        Array.from(row.cells, cell => cell.textContent.trim())
+      )
+    );
+    const start = fields.get("Intake period start");
+    if (!start) return;
+    const grain = fields.get("Period");
+    const first = new Date(start);
+    const last = new Date(fields.get("Intake period end"));
+    const isDaily = grain === "Day";
+    const periodLabel = isDaily ? dateFormat.format(first) :
+      grain === "Month" ? monthFormat.format(first) : shortDateFormat.formatRange(first, last);
+
+    const card = document.createElement("div");
+    card.className = "sustain-intake-tooltip";
+    // Vega puts its popup outside the Streamlit app's themed container.
+    card.dataset.colorScheme = getComputedStyle(script).colorScheme;
+    append(card, "time", "", periodLabel).dateTime = grain === "Month" ? start.slice(0, 7) : start;
+    if (!isDaily) {
+      append(card, "div", "intake-coverage intake-secondary",
+        fields.get("Logged days") + " of " + fields.get("Days in range") + " days logged");
+    }
+    const total = append(card, "div", "intake-total");
+    const kcal = Number(fields.get("Average kcal per logged day"));
+    const amount = append(total, "strong", "", numberFormat.format(kcal));
+    append(amount, "small", "", " kcal");
+    append(total, "span", "intake-secondary", isDaily ? "Total intake" : "Daily average");
+
+    const track = append(card, "div", "intake-track");
+    track.setAttribute("aria-hidden", "true");
+    const breakdown = append(card, "div", "intake-macros");
+    for (const {label, color, factor} of macros) {
+      const grams = Number(fields.get(label));
+      const kcal = grams * factor;
+      const segment = append(track, "span");
+      segment.style.flexGrow = kcal;
+      segment.style.background = color;
+      const name = append(breakdown, "span", "intake-label");
+      append(name, "span", "intake-dot").style.background = color;
+      append(name, "span", "", label);
+      append(breakdown, "strong", "intake-value", gramsFormat.format(grams) + " g");
+      append(breakdown, "span", "intake-value intake-secondary", numberFormat.format(kcal) + " kcal");
+    }
+
+    tooltip.replaceChildren(card);
+    const bounds = tooltip.getBoundingClientRect();
+    const left = Math.max(10, Math.min(bounds.left, window.innerWidth - bounds.width - 10));
+    const top = Math.max(10, Math.min(bounds.top, window.innerHeight - bounds.height - 10));
+    tooltip.style.left = left + "px";
+    tooltip.style.top = top + "px";
+  }
+
+  // Vega shares this element across charts and may recreate it during navigation.
+  let tooltip = document.getElementById(tooltipId);
+  const changes = new MutationObserver(entries => {
+    if (!script.isConnected) {
+      changes.disconnect();
+      return;
+    }
+    const current = document.getElementById(tooltipId);
+    if (current && (current !== tooltip || entries.some(entry => entry.target === current))) {
+      enhance(current);
+    }
+    tooltip = current;
+  });
+  changes.observe(document.body, {childList: true, subtree: true});
+  if (tooltip) enhance(tooltip);
+})();
+</script>

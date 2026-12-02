@@ -285,6 +285,33 @@ def get_food_entries(user_id, log_date):
     return [_food_entry(row, ("id", "meal_slot", "food_name")) for row in rows]
 
 
+def get_first_food_log_date(user_id, end_date):
+    with get_connection() as conn:
+        return conn.execute(
+            "SELECT MIN(log_date) FROM food_log WHERE user_id = ? AND log_date <= ?",
+            (user_id, end_date),
+        ).fetchone()[0]
+
+
+def get_daily_food_totals(user_id, start_date, end_date):
+    """Total each logged day in an inclusive ISO date range, using Diary rounding."""
+    with get_connection() as conn:
+        rows = conn.execute(
+            "SELECT log_date, calories, protein_g, carbs_g, fat_g, "
+            "quantity, base_quantity, quantity_unit FROM food_log "
+            "WHERE user_id = ? AND log_date BETWEEN ? AND ? ORDER BY log_date",
+            (user_id, start_date, end_date),
+        ).fetchall()
+    days = {}
+    for row in rows:
+        entry = _food_entry(row, ("log_date",))
+        day = entry["log_date"]
+        totals = days.setdefault(day, dict.fromkeys(FOOD_NUTRIENTS, 0))
+        for nutrient in FOOD_NUTRIENTS:
+            totals[nutrient] += entry[nutrient]
+    return [{"log_date": day, **totals} for day, totals in days.items()]
+
+
 def _validate_food_quantity(quantity):
     if not math.isfinite(quantity) or quantity <= 0:
         raise ValueError("Quantity must be a positive number.")

@@ -1,10 +1,16 @@
+import gzip
+import io
 import os
 import tempfile
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 
 import pandas as pd
 
-from services.recipe_search import add_tags, find_recipes, get_recipe, save_database
+from services.recipe_search import (
+    RecipeDatabaseUnavailable, add_tags, ensure_database, find_recipes, get_recipe, save_database,
+)
 
 
 def make_recipe(recipe_id, name, parts, calories, carbs, steps=3, keywords=(), cholesterol=0.0):
@@ -82,6 +88,30 @@ class TestTags(unittest.TestCase):
     def test_skill_level(self):
         self.assertEqual(self.tagged.loc[2, "SkillLevel"], 1)
         self.assertEqual(self.tagged.loc[4, "SkillLevel"], 3)
+
+
+class TestCatalogDownload(unittest.TestCase):
+    @patch.dict(os.environ, {"RECIPE_DATABASE_URL": "https://example.com/recipes.db.gz"})
+    @patch("services.recipe_search.urlopen")
+    def test_first_search_can_cache_and_reuse_a_compressed_catalog(self, download):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "source.db"
+            path = Path(folder) / "cache" / "recipes.db"
+            save_database(add_tags(RECIPES), source)
+            download.return_value = io.BytesIO(gzip.compress(source.read_bytes()))
+            self.assertEqual(ensure_database(path), path)
+            self.assertEqual(ensure_database(path), path)
+            self.assertEqual(get_recipe(2, db_path=path)["Name"], "Tofu Salad")
+            download.assert_called_once()
+
+    @patch.dict(os.environ, {"RECIPE_DATABASE_URL": "https://example.com/recipes.db"})
+    @patch("services.recipe_search.urlopen", return_value=io.BytesIO(b"not a database"))
+    def test_invalid_download_leaves_no_cache(self, download):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "recipes.db"
+            with self.assertRaises(RecipeDatabaseUnavailable):
+                ensure_database(path)
+            self.assertEqual(list(path.parent.iterdir()), [])
 
 
 class TestFindRecipes(unittest.TestCase):

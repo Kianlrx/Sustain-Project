@@ -6,7 +6,7 @@ from pathlib import Path
 
 import streamlit as st
 
-from services import db, preference_parser, recipe_finder, recipe_generator, recipe_verifier
+from services import db, preference_parser, recipe_finder, recipe_generator, recipe_search, recipe_verifier
 
 STATE_KEY = "recipe_finder"
 
@@ -141,9 +141,9 @@ def _search_html():
         f'<div class="slot" data-slot="{slot}">'
         f'<label><input type="radio" name="meal" value="{slot}" required> '
         f'{"Snacks" if slot == "Snack" else slot}</label>'
-        f'<button type="button" data-change="-{recipe_finder.SPLIT_STEP}" aria-label="Less of the day for {slot.lower()}">&minus;</button>'
+        f'<button type="button" data-change="-{recipe_finder.SPLIT_STEP}" aria-label="Decrease calorie share for {slot.lower()}">&minus;</button>'
         '<output class="share"></output>'
-        f'<button type="button" data-change="{recipe_finder.SPLIT_STEP}" aria-label="More of the day for {slot.lower()}">+</button>'
+        f'<button type="button" data-change="{recipe_finder.SPLIT_STEP}" aria-label="Increase calorie share for {slot.lower()}">+</button>'
         '<output class="budget"></output></div>'
         for slot in recipe_finder.MEAL_SLOTS
     )
@@ -198,11 +198,12 @@ def _search(state, targets, user, craving):
         st.error("This meal has 0% of the day. Raise it with + first.")
         return
     if not recipe_finder.database_ready():
-        st.error(
-            "The recipe database is not built yet. In a terminal, run "
-            "`python -m services.food_data` and then `python -m services.recipe_search`."
-        )
-        return
+        with st.spinner("Downloading the recipe catalog for first use..."):
+            try:
+                recipe_search.ensure_database()
+            except recipe_search.RecipeDatabaseUnavailable as exc:
+                st.error(str(exc))
+                return
     with st.spinner("Finding recipes..."):
         filters = preference_parser.parse_preferences(craving, slot)
         if error := recipe_finder.nutrition_target_error(filters):
@@ -385,7 +386,7 @@ def _render_results(state):
         st.info("No recipes match all of that. Try fewer conditions or another meal size.")
         return
     if state["widened"]:
-        st.caption("Few recipes fit this meal's calories, so the closest ones are shown.")
+        st.caption("Few recipes fit the calorie budget within 5%, so nearby matches are also shown.")
     for recipe in results[: state["visible"]]:
         _render_recipe(recipe, query)
     if len(results) > state["visible"] and st.button("Show more", key="finder_show_more"):
