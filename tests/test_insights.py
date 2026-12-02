@@ -1,7 +1,7 @@
 import tempfile
 import unittest
 from collections import defaultdict
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
@@ -55,8 +55,8 @@ class InsightsTests(unittest.TestCase):
         self.assertEqual(heights["2026-11-20"], 2200)
         self.assertNotIn("2026-11-19", heights)
         self.assertIn(
-            {"year": 2026, "month": 11, "date": 19, "utc": True},
-            bars["encoding"]["x"]["axis"]["values"],
+            "2026-11-19",
+            bars["encoding"]["x"]["scale"]["domain"],
         )
         self.assertEqual(rule["data"]["values"], [{"average": 2000}])
         self.assertEqual(rule["mark"]["strokeDash"], [1, 4])
@@ -114,17 +114,16 @@ class InsightsTests(unittest.TestCase):
         bars, rule = _calorie_chart(days, start, date(2026, 12, 31), 5800 / 3).to_dict()["layer"]
         self.assertEqual(bars["encoding"]["x"]["title"], "Month")
         self.assertIn(
-            {"year": 2026, "month": 2, "date": 1, "utc": True},
-            bars["encoding"]["x"]["axis"]["values"],
+            "2026-02-01",
+            bars["encoding"]["x"]["scale"]["domain"],
         )
         segments = bars["data"]["values"]
         self.assertEqual({segment["log_date"] for segment in segments}, {"2026-01-01", "2026-03-01"})
         january = [segment for segment in segments if segment["log_date"] == "2026-01-01"]
         self.assertAlmostEqual(sum(segment["kcal"] for segment in january), 2000)
         self.assertEqual((january[0]["logged_days"], january[0]["period_days"]), (2, 29))
-        left, right = bars["encoding"]["x"]["scale"]["domain"]
-        self.assertLessEqual(left, january[0]["bar_start"])
-        self.assertLess(january[0]["bar_end"], right)
+        self.assertEqual(january[0]["visible_start"], "2026-01-03")
+        self.assertEqual(bars["encoding"]["x"]["scale"]["domain"][0], "2026-01-03")
         self.assertEqual(bars["encoding"]["y"]["scale"]["domain"], [0, 2160])
         self.assertAlmostEqual(rule["data"]["values"][0]["average"], 5800 / 3)
 
@@ -135,7 +134,7 @@ class InsightsTests(unittest.TestCase):
             {"2025-12-29", "2026-01-05", "2026-03-16"},
         )
 
-    def test_bars_have_equal_widths_including_partial_periods(self):
+    def test_bars_have_equal_slots_including_partial_periods(self):
         for start, end, grain in (
             (date(2026, 11, 20), date(2026, 12, 2), "Day"),
             (date(2026, 10, 25), date(2026, 11, 30), "Week"),
@@ -150,18 +149,17 @@ class InsightsTests(unittest.TestCase):
                     for offset in range((end - start).days + 1)
                 ]
                 bars = _calorie_chart(logs, start, end, 1800).to_dict()["layer"][0]
-                intervals = [
-                    (datetime.fromisoformat(segment["bar_start"]), datetime.fromisoformat(segment["bar_end"]))
+                bar_positions = [
+                    segment["visible_start"]
                     for segment in bars["data"]["values"] if segment["top_segment"]
                 ]
-                domain_start, domain_end = map(datetime.fromisoformat, bars["encoding"]["x"]["scale"]["domain"])
-                self.assertEqual(len({right - left for left, right in intervals}), 1)
-                self.assertLessEqual(domain_start, intervals[0][0])
-                self.assertLessEqual(intervals[-1][1], domain_end)
-                for (_, right), (next_left, _) in zip(intervals, intervals[1:]):
-                    self.assertLess(right, next_left)
+                scale = bars["encoding"]["x"]["scale"]
+                self.assertEqual(scale["type"], "band")
+                self.assertEqual(scale["domain"], bar_positions)
+                self.assertEqual(len(bar_positions), len(set(bar_positions)))
+                self.assertNotIn("x2", bars["encoding"])
 
-    def test_charts_use_the_same_date_axis_at_every_grain(self):
+    def test_charts_use_the_same_date_labels_at_every_grain(self):
         start = date(2026, 1, 1)
         logs = [
             {"log_date": start.isoformat(), "calories": 1800, "protein_g": 100, "carbs_g": 175, "fat_g": 60}
@@ -180,8 +178,13 @@ class InsightsTests(unittest.TestCase):
                 calorie_axis = calorie_spec["layer"][0]["encoding"]["x"]
                 weight_axis = weight_spec["layer"][0]["encoding"]["x"]
                 self.assertEqual(calorie_axis["title"], grain)
-                self.assertEqual(calorie_axis["scale"], weight_axis["scale"])
-                self.assertEqual(calorie_axis["axis"], weight_axis["axis"])
-                self.assertEqual(len(calorie_axis["axis"]["values"]), tick_count)
-                self.assertEqual(calorie_axis["axis"]["format"], format_code)
+                self.assertEqual(weight_axis["title"], grain)
+                weight_ticks = weight_axis["axis"]["values"]
+                self.assertEqual(len(weight_ticks), tick_count)
+                self.assertEqual(
+                    calorie_axis["scale"]["domain"],
+                    [date(tick["year"], tick["month"], tick["date"]).isoformat() for tick in weight_ticks],
+                )
+                self.assertEqual(calorie_axis["axis"]["labelExpr"], f"utcFormat(toDate(datum.value), '{format_code}')")
+                self.assertEqual(weight_axis["axis"]["format"], format_code)
                 self.assertEqual(calorie_spec["config"]["axisY"], weight_spec["config"]["axisY"])

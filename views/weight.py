@@ -409,7 +409,7 @@ def render_weight_page():
         value = kg * factor
         return f"{value:+.1f} {unit}" if signed else f"{value:.1f} {unit}"
 
-    st.markdown(WEIGHT_CSS, unsafe_allow_html=True)
+    st.html(WEIGHT_CSS)
     st.html('<div class="wt-head"><h1 class="wt-title">Weight Logging</h1></div>')
     entries = db.get_weight_entries(user["id"])
     tdee = calculate_tdee(profile, macros=targets)
