@@ -282,6 +282,7 @@ def _exercise_session_values(
                 "sessions_per_week": frequency,
                 "steps_per_session": steps_per_session,
                 "step_count_provided": raw_steps_per_session is not None,
+                "type": session.get("type"),
             }
         )
 
