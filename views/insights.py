@@ -25,6 +25,8 @@ INTAKE_TOOLTIP = Path(__file__).resolve().parents[1] / "components" / "insights"
 
 INSIGHTS_STYLES = """
 <style>
+    .block-container:has(.st-key-insights_date_range) { padding-top: calc(3.75rem + 24px); }
+    .block-container:has(.st-key-insights_date_range) h1 { padding-top: 0; }
     [data-testid="stElementContainer"]:has(script[data-insights-tooltip]) { display: none; }
     .st-key-insights_overview [data-testid="stMetric"],
     .st-key-insights_calories, .st-key-insights_weight, .st-key-insights_macros {
@@ -84,10 +86,13 @@ def _date_bounds(start, end):
     return pd.Timestamp(start, tz="UTC") - HALF_DAY, pd.Timestamp(end, tz="UTC") + HALF_DAY
 
 
-def _date_axis(field, start, end, grain):
-    date_format = "%d %b" if start.year == end.year else "%d %b %y"
+def _date_label_format(start, end, grain):
     if grain == "Month":
-        date_format = "%b %y"
+        return "%b %y"
+    return "%d %b" if start.year == end.year else "%d %b %y"
+
+
+def _date_axis(field, start, end, grain):
     domain = [bound.isoformat() for bound in _date_bounds(start, end)]
     ticks = [max(start, first) for first, _ in _date_periods(start, end, grain)]
     return alt.X(
@@ -96,7 +101,24 @@ def _date_axis(field, start, end, grain):
         scale=alt.Scale(type="utc", domain=domain, nice=False, padding=0),
         axis=alt.Axis(
             values=[alt.DateTime(year=day.year, month=day.month, date=day.day, utc=True) for day in ticks],
-            format=date_format,
+            format=_date_label_format(start, end, grain),
+            labelAngle=0,
+            labelOverlap="greedy",
+            grid=False,
+        ),
+    )
+
+
+def _calorie_date_axis(start, end, grain):
+    domain = [max(start, first).isoformat() for first, _ in _date_periods(start, end, grain)]
+    date_format = _date_label_format(start, end, grain)
+    padding = 0.22 if grain == "Day" else 0.35
+    return alt.X(
+        "visible_start:O",
+        title=grain,
+        scale=alt.Scale(type="band", domain=domain, paddingInner=padding, paddingOuter=padding / 2),
+        axis=alt.Axis(
+            labelExpr=f"utcFormat(toDate(datum.value), '{date_format}')",
             labelAngle=0,
             labelOverlap="greedy",
             grid=False,
@@ -110,32 +132,15 @@ def _calorie_periods(days, start, end, grain):
         first, _ = _period_bounds(date.fromisoformat(day["log_date"]), grain)
         by_period[first].append(day)
 
-    periods = list(_date_periods(start, end, grain))
-    centers = []
-    for first, last in periods:
-        left, right = _date_bounds(max(start, first), min(end, last))
-        centers.append(left + (right - left) / 2)
-
-    left, right = _date_bounds(start, end)
-    if grain == "Day":
-        half_width = HALF_DAY * 0.78
-    else:
-        spacing = min(next_center - center for center, next_center in zip(centers, centers[1:]))
-        # Leave room to shift edge bars inside the axis without overlapping their neighbors.
-        half_width = spacing * 0.325
-
     averages = []
-    for (first, last), center in zip(periods, centers):
+    for first, last in _date_periods(start, end, grain):
         entries = by_period.get(first)
         if entries:
             visible_start, visible_end = max(start, first), min(end, last)
-            center = max(left + half_width, min(center, right - half_width))
             averages.append({
                 "log_date": first.isoformat(),
                 "visible_start": visible_start.isoformat(),
                 "visible_end": visible_end.isoformat(),
-                "bar_start": (center - half_width).isoformat(),
-                "bar_end": (center + half_width).isoformat(),
                 "logged_days": len(entries),
                 "period_days": (visible_end - visible_start).days + 1,
                 "grain": grain,
@@ -182,8 +187,7 @@ def _calorie_chart(days, start, end, average):
         alt.Chart(alt.Data(values=segments))
         .mark_rect(cornerRadiusTopLeft=top_corner, cornerRadiusTopRight=top_corner)
         .encode(
-            x=_date_axis("bar_start:T", start, end, grain),
-            x2="bar_end:T",
+            x=_calorie_date_axis(start, end, grain),
             y=alt.Y("top:Q", title=y_title, scale=y_scale),
             y2="bottom:Q",
             color=alt.Color(

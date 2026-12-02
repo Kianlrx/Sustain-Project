@@ -107,6 +107,10 @@ ICON_STYLES = "\n".join(
 # Shared colour tokens (light and dark, see services/branding.py) and page rules.
 THEME_STYLES = "<style>" + theme_tokens_css() + """
     [data-testid="stHeader"] { background: transparent; }
+    @media (min-width: 768px) {
+        .block-container { padding-top: 3.75rem !important; }
+        .block-container h1 { padding-top: 0; }
+    }
     h1, h2, h3 { letter-spacing: 0; }
     [data-testid="InputInstructions"] { display: none; }
     .st-key-dashboard_profile,
@@ -328,10 +332,10 @@ def _go_to(page):
 
 
 def render_sidebar():
-    st.markdown(SIDEBAR_STYLES, unsafe_allow_html=True)
+    st.html(SIDEBAR_STYLES)
     active_key = NAV_KEYS.get(st.session_state.main_navigation)
     if active_key:
-        st.markdown(_active_nav_styles(active_key), unsafe_allow_html=True)
+        st.html(_active_nav_styles(active_key))
 
     # Use st.button inside `with st.sidebar:` rather than st.sidebar.button:
     # st.sidebar.button ignores the surrounding container, so the Settings and
@@ -371,7 +375,7 @@ except db.DatabaseConfigurationError as exc:
     st.stop()
 # Shared colour tokens, plus hiding Streamlit's "Press Enter to submit form"
 # hint under inputs on every form.
-st.markdown(THEME_STYLES, unsafe_allow_html=True)
+st.html(THEME_STYLES)
 
 st.session_state.setdefault("user", None)
 
