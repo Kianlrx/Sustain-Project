@@ -257,8 +257,8 @@ def _line_window(data, value_column, line_start, line_end):
     )
 
 
-def _weight_chart(entries, expected, unit, factor, start, end):
-    """Altair chart of [start, end]: green log dots, red trend, blue dotted expected."""
+def weight_chart_data(entries, start, end, factor, line_start):
+    """Prepare visible weigh-ins and a trend fitted with the closest preceding log."""
     first_date, last_date = start.isoformat(), end.isoformat()
     visible_entries = [entry for entry in entries if first_date <= entry["log_date"] <= last_date]
     previous = max(
@@ -269,11 +269,40 @@ def _weight_chart(entries, expected, unit, factor, start, end):
     fit_entries = [previous, *visible_entries] if previous is not None else visible_entries
     logs = pd.DataFrame(
         {
-            "date": pd.to_datetime([e["log_date"] for e in visible_entries]),
+            "date": pd.to_datetime([e["log_date"] for e in visible_entries]).tz_localize(line_start.tz),
             "weight": [e["weight_kg"] * factor for e in visible_entries],
-            "note": [e["note"] for e in visible_entries],
+            "note": [e.get("note", "") for e in visible_entries],
         }
     )
+    window_days = (end - start).days + 1
+    trend = pd.DataFrame({
+        "date": pd.to_datetime([e["log_date"] for e in fit_entries]).tz_localize(line_start.tz),
+        "average": [weight * factor for weight in trend_line(fit_entries, window_days)],
+    })
+    if logs.empty:
+        return logs, trend.iloc[0:0]
+
+    if previous is None and first_date < visible_entries[0]["log_date"]:
+        line_start = max(line_start, trend["date"].min())
+    return logs, _line_window(trend, "average", line_start, trend["date"].max())
+
+
+def weight_trend_layer(trend, window_days, *, color=RED):
+    return alt.Chart(trend).mark_line(
+        color=color, strokeWidth=2.4, clip=True,
+        interpolate="linear" if window_days <= MIN_WINDOW_DAYS else "monotone",
+    )
+
+
+def _weight_chart(entries, expected, unit, factor, start, end):
+    """Altair chart of [start, end]: green log dots, red trend, blue dotted expected."""
+    start_ts, end_ts = pd.Timestamp(start), pd.Timestamp(end)
+    domain_start = start_ts - pd.Timedelta(CHART_EDGE_PADDING)
+    domain_end = end_ts + pd.Timedelta(CHART_EDGE_PADDING)
+    edge_gap = (domain_end - domain_start) * LINE_EDGE_GAP_FRACTION
+    line_start = domain_start + edge_gap
+    line_end = domain_end - edge_gap
+    logs, trend = weight_chart_data(entries, start, end, factor, line_start)
     logs["weight_label"] = logs["weight"].map(
         lambda weight: f"{weight:.1f}".rstrip("0").rstrip(".") + unit
     )
@@ -283,26 +312,6 @@ def _weight_chart(entries, expected, unit, factor, start, end):
             "weight": [p["kg"] * factor for p in expected],
         }
     )
-    start_ts, end_ts = pd.Timestamp(start), pd.Timestamp(end)
-    domain_start = start_ts - pd.Timedelta(CHART_EDGE_PADDING)
-    domain_end = end_ts + pd.Timedelta(CHART_EDGE_PADDING)
-    edge_gap = (domain_end - domain_start) * LINE_EDGE_GAP_FRACTION
-    line_start = domain_start + edge_gap
-    line_end = domain_end - edge_gap
-    window_days = (end - start).days + 1
-    trend_weights = trend_line(fit_entries, window_days)
-    trend = pd.DataFrame({
-        "date": pd.to_datetime([entry["log_date"] for entry in fit_entries]),
-        "average": [weight * factor for weight in trend_weights],
-    })
-    if visible_entries:
-        trend_start = line_start
-        if previous is None and first_date < visible_entries[0]["log_date"]:
-            trend_start = max(trend_start, trend["date"].min())
-        trend = _line_window(trend, "average", trend_start, trend["date"].max())
-    else:
-        trend = trend.iloc[0:0]
-
     plan_start = plan["date"].min()
     if start_ts < plan_start:
         line_start = max(line_start, plan_start)
@@ -335,13 +344,8 @@ def _weight_chart(entries, expected, unit, factor, start, end):
         .mark_line(color=BLUE, strokeWidth=2.6, strokeDash=[1, 7], strokeCap="round", clip=True)
         .encode(x=x, y=y)
     )
-    average_line = (
-        alt.Chart(trend)
-        .mark_line(
-            color=RED, strokeWidth=2.4, clip=True,
-            interpolate="linear" if window_days <= MIN_WINDOW_DAYS else "monotone",
-        )
-        .encode(x=x, y=alt.Y("average:Q", scale=alt.Scale(zero=False, nice=True, padding=12)))
+    average_line = weight_trend_layer(trend, (end - start).days + 1).encode(
+        x=x, y=alt.Y("average:Q", scale=alt.Scale(zero=False, nice=True, padding=12))
     )
     dots = (
         alt.Chart(logs)
@@ -406,10 +410,7 @@ def render_weight_page():
         return f"{value:+.1f} {unit}" if signed else f"{value:.1f} {unit}"
 
     st.markdown(WEIGHT_CSS, unsafe_allow_html=True)
-    st.markdown(
-        '<div class="wt-head"><h1 class="wt-title">Weight Logging</h1></div>',
-        unsafe_allow_html=True,
-    )
+    st.html('<div class="wt-head"><h1 class="wt-title">Weight Logging</h1></div>')
     entries = db.get_weight_entries(user["id"])
     tdee = calculate_tdee(profile, macros=targets)
     goal_delta = targets["calories"] - tdee["tdee_kcal"]

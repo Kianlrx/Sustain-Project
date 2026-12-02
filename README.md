@@ -89,7 +89,27 @@ Each AI recipe is then checked against USDA FoodData Central. Every ingredient i
 - Accounts, profiles, nutrition targets, food logs, weight logs, and saved recipes are stored in Supabase. The recipe search index is a separate local SQLite database.
 - `.gitignore` excludes the local database, Python cache files, virtual environment, and downloaded data.
 - The Diary supports manual food entry and USDA food lookup. Barcode scanning is not currently available.
-- Recipe craving input and saved-recipe storage are present, but recipe matching is not yet connected.
+- The Diary recipe finder matches typed preferences and meal budgets using a local SQLite catalog.
+
+## Recipe catalog
+
+The app uses `data/recipes.db` when it exists. To build it from the prepared
+`recipes_clean.parquet` and `recipes_scaled.parquet` files, put both in `data/` and run:
+
+```powershell
+python -m services.recipe_search
+```
+
+If you only have the original `recipes.parquet`, place it in `data/` and run
+`python -m services.food_data` first. With no local source file, that command fetches
+the recipe data from Kaggle.
+
+For shared installations, upload the finished `recipes.db` or a gzip-compressed
+`recipes.db.gz` to Supabase Storage. Set `RECIPE_DATABASE_URL` to its HTTPS download
+URL in the environment or `.streamlit/secrets.toml`. The first recipe search downloads
+and validates the file, then caches it in `data/recipes.db` for subsequent searches.
+To use a newer catalog, set the new download URL and remove the previous local copy
+after stopping the app.
 
 ## Run tests
 

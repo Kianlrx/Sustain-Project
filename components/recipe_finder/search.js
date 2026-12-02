@@ -20,7 +20,7 @@ export default function ({ parentElement, data, setTriggerValue }) {
         const total = Object.values(split).reduce((sum, share) => sum + share, 0);
         const warning = form.querySelector(".total");
         warning.hidden = total === 100;
-        warning.textContent = `Your meals add up to ${total}% of the day, not 100%.`;
+        warning.textContent = `Your meals add up to ${total}% of your daily calories. Aim for 100%.`;
     }
     render();
     for (const row of rows) {

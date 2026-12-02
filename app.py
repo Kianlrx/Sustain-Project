@@ -8,6 +8,7 @@ from views.auth import render_login_page, render_logout_button
 from views.onboarding import render_onboarding_page
 from views.dashboard import render_dashboard_page
 from views.diary import render_diary_page
+from views.insights import render_insights_page
 from views.settings import render_settings_page
 from views.weight import render_weight_page
 
@@ -33,6 +34,10 @@ _ICON_PATHS = {
     "weight": (
         '<polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/>'
         '<polyline points="16 7 22 7 22 13"/>'
+    ),
+    "insights": (
+        '<path d="M3 3v18h18"/>'
+        '<path d="M8 16v-3m5 3V9m5 7V5"/>'
     ),
     "settings": (
         '<circle cx="12" cy="12" r="3"/>'
@@ -60,11 +65,13 @@ NAV_ITEMS = (
     ("Dashboard", "Dashboard", "nav_dashboard"),
     ("Diary", "Diary", "nav_diary"),
     ("Weight", "Weight", "nav_weight"),
+    ("Insights", "Insights", "nav_insights"),
 )
 NAV_KEYS = {
     "Dashboard": "nav_dashboard",
     "Diary": "nav_diary",
     "Weight": "nav_weight",
+    "Insights": "nav_insights",
     "Settings": "nav_settings",
 }
 # button key -> icon name
@@ -72,6 +79,7 @@ BUTTON_ICONS = {
     "nav_dashboard": "dashboard",
     "nav_diary": "diary",
     "nav_weight": "weight",
+    "nav_insights": "insights",
     "nav_settings": "settings",
     "sidebar_logout_button": "logout",
 }
@@ -389,5 +397,7 @@ else:
             render_diary_page()
         elif page == "Weight":
             render_weight_page()
+        elif page == "Insights":
+            render_insights_page()
         else:
             render_settings_page()

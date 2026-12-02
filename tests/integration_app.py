@@ -96,6 +96,7 @@ class AppJourneyTests(unittest.TestCase):
         self.log_in("joe", "secret1")
         self.assertEqual(self.app.session_state["main_navigation"], "Diary")
         for key, page in [("nav_dashboard", "Dashboard"), ("nav_weight", "Weight"),
+                          ("nav_insights", "Insights"),
                           ("nav_settings", "Settings"), ("nav_diary", "Diary")]:
             with self.subTest(page=page):
                 self.click(key=key)

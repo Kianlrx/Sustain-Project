@@ -5,7 +5,7 @@ import pandas as pd
 from sklearn.preprocessing import MinMaxScaler
 
 DATASET = "irkaal/foodcom-recipes-and-reviews"
-OUTPUT_FOLDER = Path("data")
+OUTPUT_FOLDER = Path(__file__).resolve().parents[1] / "data"
 
 NUTRITION_COLUMNS = [
     "Calories",
@@ -21,10 +21,10 @@ NUTRITION_COLUMNS = [
 
 
 def load_recipes():
-    # download the dataset from kaggle, or reuse the saved copy
-    folder = kagglehub.dataset_download(DATASET)
-    # read the recipes file into a dataframe
-    return pd.read_parquet(Path(folder) / "recipes.parquet")
+    local = OUTPUT_FOLDER / "recipes.parquet"
+    if not local.is_file():
+        local = Path(kagglehub.dataset_download(DATASET, path=local.name))
+    return pd.read_parquet(local)
 
 
 def remove_nulls(df):
