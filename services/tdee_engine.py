@@ -219,7 +219,7 @@ def normalize_step_count(daily_steps: int | str | None) -> int:
 
 def _exercise_session_values(
     exercise_sessions: Sequence[Mapping[str, Any]] | None,
-) -> tuple[float, list[dict[str, float | bool]]]:
+) -> tuple[float, list[dict[str, float | bool | str | None]]]:
     """Return average daily exercise steps and validated session details."""
     if exercise_sessions is None:
         return 0.0, []
@@ -229,7 +229,7 @@ def _exercise_session_values(
         raise ValueError("exercise_sessions must be a list of session mappings")
 
     total_weekly_steps = 0.0
-    details: list[dict[str, float | bool]] = []
+    details: list[dict[str, float | bool | str | None]] = []
 
     for index, session in enumerate(exercise_sessions):
         if not isinstance(session, Mapping):
