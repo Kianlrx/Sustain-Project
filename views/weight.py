@@ -401,11 +401,18 @@ def _render_progress(user, entries, expected_by_date, targets, unit, factor):
         st.markdown('<p class="wt-h">Progress check</p>', unsafe_allow_html=True)
         st.badge(label, color=color)
         st.markdown(escape(weight_progress.headline(progress, unit, factor)))
-        if progress["status"] == "behind":
+        if progress["status"] in ("behind", "ahead"):
             end = date.today()
             start = end - timedelta(days=weight_progress.FOOD_DAYS - 1)
             foods = db.get_food_entries_between(user["id"], start.isoformat(), end.isoformat())
             summary = weight_progress.summarize_food(foods, targets["calories"])
+        if progress["status"] == "ahead":
+            # losing too fast: say if the food log shows eating well under target
+            note = weight_progress.under_eating_note(summary)
+            if note:
+                st.markdown(escape(note))
+                st.caption(f"Based on your food log from the last {weight_progress.FOOD_DAYS} days.")
+        if progress["status"] == "behind":
             with st.spinner("Looking at your food log..."):
                 tips, by_ai = weight_progress.food_tips(summary)
             st.markdown("\n".join(f"- {escape(tip)}" for tip in tips))

@@ -97,6 +97,7 @@ class MessageTests(unittest.TestCase):
         self.assertIn("doing good", wp.headline(check([80, 79.5, 79.0, 78.5], -0.5)))
         self.assertIn("your plan expects losing 0.5 kg a week", wp.headline(check([80, 79.9, 79.8, 79.7], -0.5)))
         self.assertIn("300 kcal more a day", wp.headline(check([80, 79, 78, 77], -0.5)))
+        self.assertIn("not following your diet", wp.headline(check([80, 79, 78, 77], -0.5)))
         self.assertIn("at least 3 times", wp.headline({"status": "not_enough_data"}))
 
 
@@ -116,6 +117,12 @@ class FoodTests(unittest.TestCase):
         self.assertIn("50 over your 1,400 kcal target", tips[0])
         self.assertIn("mostly cookies", tips[1])
         self.assertIn("Pizza is your biggest source", tips[2])
+
+    def test_eating_well_under_target_means_not_following_the_diet(self):
+        note = wp.under_eating_note(wp.summarize_food(FOODS, 2000))
+        self.assertIn("1,450 kcal a day, 550 under your 2,000 kcal target", note)
+        self.assertIsNone(wp.under_eating_note(wp.summarize_food(FOODS, 1500)))  # only 50 under
+        self.assertIsNone(wp.under_eating_note(wp.summarize_food([], 2000)))
 
     def test_rule_tips_when_the_log_is_under_target_or_empty(self):
         tips = wp.rule_tips(wp.summarize_food(FOODS, 3000))

@@ -21,6 +21,7 @@ KCAL_PER_KG = 7700  # energy in 1 kg of body weight
 EXTRA_KCAL_RANGE = (100, 300)  # how much more to eat when losing too fast
 FOOD_DAYS = 14  # days of food logs looked at for tips
 SNACK_SHARE = 0.15  # snacks above this share of calories get a tip
+UNDER_EATING_KCAL = 200  # eating this far under target means the diet isn't being followed
 MAX_TIPS = 3
 
 STATUS_BADGES = {
@@ -123,7 +124,8 @@ def headline(progress, unit="kg", factor=1.0):
         return f"You're doing good! Your trend is {actual}, in line with your plan ({expected}). Keep it up."
     if progress["status"] == "behind":
         return f"Your trend is {actual}, but your plan expects {expected}. Here's what your food log shows."
-    return (f"Your trend is {actual}, faster than your plan ({expected}). Try eating about "
+    return (f"Your trend is {actual}, faster than your plan ({expected}). Losing this fast usually means "
+            f"you're not following your diet and eating too little. Try eating about "
             f"{progress['extra_kcal']} kcal more a day so you keep your energy and muscle.")
 
 
@@ -161,6 +163,17 @@ def summarize_food(entries, calorie_target, days=FOOD_DAYS):
             for name, data in top
         ],
     }
+
+
+def under_eating_note(summary):
+    """A sentence about eating well under target, from the food log, or None."""
+    if not summary["logged_days"]:
+        return None
+    under = summary["calorie_target"] - summary["average_kcal"]
+    if under < UNDER_EATING_KCAL:
+        return None
+    return (f"Your food log shows about {summary['average_kcal']:,} kcal a day, {under:,} under your "
+            f"{summary['calorie_target']:,} kcal target.")
 
 
 def rule_tips(summary):
