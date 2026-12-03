@@ -1,0 +1,170 @@
+<section id="sustain-intake-trends" aria-labelledby="sustain-intake-title">
+  <h2 id="sustain-intake-title">Nutrition trends</h2>
+  <div class="viz-controls">
+    <label class="form-label">Date range
+      <select class="form-select" data-range>
+        <option value="14">Last 14 days</option>
+        <option value="7">Last 7 days</option>
+      </select>
+    </label>
+    <label class="form-label">Group by
+      <select class="form-select" data-group>
+        <option value="day">Day</option>
+        <option value="week">Week</option>
+      </select>
+    </label>
+  </div>
+  <p class="text-small tabular-nums" data-summary aria-live="polite"></p>
+  <div class="viz-row text-small" aria-label="Chart legend">
+    <span><i class="protein"></i>Protein</span>
+    <span><i class="carbs"></i>Carbs</span>
+    <span><i class="fat"></i>Fat</span>
+    <span><i class="logged"></i>Logged kcal</span>
+    <span><i class="target"></i>Example target</span>
+  </div>
+  <svg class="intake-chart" height="239" role="img"></svg>
+  <ul class="sr-only" data-values aria-label="Chart values"></ul>
+</section>
+<style>
+  #sustain-intake-trends {
+    display: grid;
+    gap: calc(var(--font-size-base) * .75);
+    color: var(--foreground);
+    --protein: var(--blue);
+    --carbs: var(--orange);
+    --fat: var(--purple);
+  }
+  #sustain-intake-trends .intake-chart { width: 100%; display: block; }
+  #sustain-intake-trends .intake-chart text { fill: var(--muted-foreground); }
+  #sustain-intake-trends .intake-chart .gridline { stroke: var(--border); }
+  #sustain-intake-trends .intake-chart .target { stroke: var(--muted-foreground); stroke-dasharray: 4 4; }
+  #sustain-intake-trends .intake-chart .logged { fill: var(--foreground); stroke: var(--background); stroke-width: 1.5; }
+  #sustain-intake-trends .intake-chart .gridline,
+  #sustain-intake-trends .intake-chart .target { pointer-events: none; }
+  #sustain-intake-trends .viz-row span { display: inline-flex; gap: .35em; align-items: center; }
+  #sustain-intake-trends .viz-row i { display: inline-block; width: .68em; height: .68em; }
+  #sustain-intake-trends .viz-row .logged { background: var(--foreground); border-radius: 50%; }
+  #sustain-intake-trends .viz-row .target { height: 0; border-top: 1px dashed var(--muted-foreground); }
+  #sustain-intake-trends .protein { background: var(--protein); fill: var(--protein); }
+  #sustain-intake-trends .carbs { background: var(--carbs); fill: var(--carbs); }
+  #sustain-intake-trends .fat { background: var(--fat); fill: var(--fat); }
+</style>
+<script>
+(() => {
+  const root = document.getElementById("sustain-intake-trends");
+  const svg = root.querySelector(".intake-chart");
+  const range = root.querySelector("[data-range]");
+  const grouping = root.querySelector("[data-group]");
+  const summary = root.querySelector("[data-summary]");
+  const values = root.querySelector("[data-values]");
+  const target = 2072;
+  const rows = [
+    ["2026-11-18", 1908, 116, 232, 59],
+    ["2026-11-19", 2159, 141, 276, 55],
+    ["2026-11-20", 2086, 123, 275, 58],
+    ["2026-11-21", 1997, 134, 246, 55],
+    ["2026-11-22", 2224, 136, 283, 64],
+    ["2026-11-23", 2043, 135, 246, 57],
+    ["2026-11-24", 2125, 123, 275, 61],
+    ["2026-11-25", 1950, 116, 247, 58],
+    ["2026-11-26", 1937, 124, 248, 53],
+    ["2026-11-27", 2213, 141, 290, 57],
+    ["2026-11-28", 2115, 136, 265, 55],
+    ["2026-11-29", 2164, 131, 273, 63],
+    ["2026-11-30", 1878, 121, 237, 52],
+    ["2026-12-01", 2012, 120, 255, 58]
+  ];
+  const number = new Intl.NumberFormat("en-IE", { maximumFractionDigits: 0 });
+  const date = new Intl.DateTimeFormat("en-IE", { day: "numeric", month: "short", timeZone: "UTC" });
+  const dayLabel = (iso) => date.format(new Date(iso));
+  const formatRange = (first, last) => first === last ? dayLabel(first) : dayLabel(first) + " – " + dayLabel(last);
+  const average = (entries, column) => entries.reduce((sum, row) => sum + row[column], 0) / entries.length;
+  function groupRows(entries, byWeek) {
+    const groups = new Map();
+    for (const row of entries) {
+      const monday = new Date(row[0]);
+      monday.setUTCDate(monday.getUTCDate() - (monday.getUTCDay() + 6) % 7);
+      const key = byWeek ? monday.toISOString().slice(0, 10) : row[0];
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(row);
+    }
+    return [...groups.values()].map((group) => ({
+      first: group[0][0],
+      last: group.at(-1)[0],
+      days: group.length,
+      average: [1, 2, 3, 4].map((column) => average(group, column))
+    }));
+  }
+
+  function mark(parent, tag, attributes, text) {
+    const element = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const [name, value] of Object.entries(attributes)) element.setAttribute(name, value);
+    if (text) element.textContent = text;
+    parent.append(element);
+    return element;
+  }
+
+  function render() {
+    const selected = rows.slice(-Number(range.value));
+    const byWeek = grouping.value === "week";
+    const groups = groupRows(selected, byWeek);
+    const width = svg.clientWidth;
+    if (width < 155) return;
+    const left = 43;
+    const right = width - 8;
+    const top = 27;
+    const bottom = 213;
+    const step = (right - left) / groups.length;
+    const barWidth = Math.min(42, step * .72);
+    const y = (kcal) => bottom - kcal / 2500 * (bottom - top);
+    const labelEvery = Math.max(1, Math.ceil(51 / step));
+    summary.textContent = formatRange(selected[0][0], selected.at(-1)[0]) + "  ·  " +
+      selected.length + " days logged  ·  " + number.format(average(selected, 1)) + " kcal/day logged";
+    svg.setAttribute("aria-label", byWeek ? "Average macro energy and logged calories per day by week" :
+      "Macro energy and logged calories for each day");
+    svg.replaceChildren();
+    values.replaceChildren();
+    mark(svg, "text", { x: 0, y: 13, class: "text-small" }, byWeek ? "Average kcal per logged day" : "kcal per day");
+    for (const tick of [0, 500, 1000, 1500, 2000, 2500]) {
+      mark(svg, "line", { x1: left, y1: y(tick), x2: right, y2: y(tick), class: "gridline" });
+      mark(svg, "text", { x: left - 6, y: y(tick) + 4, "text-anchor": "end", class: "text-small" }, number.format(tick));
+    }
+
+    const points = [];
+    for (const [index, group] of groups.entries()) {
+      const center = left + step * (index + .5);
+      const x = center - barWidth / 2;
+      const [logged, protein, carbs, fat] = group.average;
+      const label = formatRange(group.first, group.last);
+      const macroKcal = protein * 4 + carbs * 4 + fat * 9;
+      const detail = label + (byWeek ? " · " + group.days + " logged days (daily averages)" : "") +
+        " · " + number.format(logged) + " kcal logged · " + number.format(macroKcal) +
+        " kcal from macros · " + number.format(protein) + " g protein · " + number.format(carbs) +
+        " g carbs · " + number.format(fat) + " g fat";
+      const item = document.createElement("li");
+      item.textContent = detail;
+      values.append(item);
+      let total = 0;
+      for (const [name, energy] of [["protein", protein * 4], ["carbs", carbs * 4], ["fat", fat * 9]]) {
+        mark(svg, "rect", {
+          x, y: y(total + energy), width: barWidth, height: y(total) - y(total + energy), class: name,
+          "data-tooltip": detail
+        });
+        total += energy;
+      }
+      if (index % labelEvery === 0) {
+        mark(svg, "text", { x: center, y: bottom + 19, "text-anchor": "middle", class: "text-small" },
+          byWeek && step >= 110 ? label : dayLabel(group.first));
+      }
+      points.push({ cx: center, cy: y(logged), r: 4, class: "logged", "data-tooltip": detail });
+    }
+    mark(svg, "line", { x1: left, y1: y(target), x2: right, y2: y(target), class: "target" });
+    for (const point of points) mark(svg, "circle", point);
+  }
+
+  range.addEventListener("change", render);
+  grouping.addEventListener("change", render);
+  new ResizeObserver(render).observe(svg);
+  render();
+})();
+</script>
