@@ -126,7 +126,7 @@ def render_find_recipe_page(request):
         _submit_search(submission, state, targets, user)
 
     _render_generated(state, user, request["log_date"])
-    _render_results(state)
+    _render_results(state, user, request["log_date"])
 
     # shown under the matches so the user can ask for their own recipe if they don't like any of them (SCRUM-84)
     if "results" in state:
@@ -135,6 +135,11 @@ def render_find_recipe_page(request):
             _generate(state)
             st.rerun()
 
+MIC_ICON = (
+    '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" '
+    'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/>'
+    '<path d="M19 10v1a7 7 0 0 1-14 0v-1"/><line x1="12" y1="18" x2="12" y2="22"/></svg>'
+)
 
 def _search_html():
     rows = "".join(
@@ -152,6 +157,8 @@ def _search_html():
             <label>What do you feel like?
                 <textarea name="craving" placeholder="e.g. Indian food with 60 g of protein and 300 kcal, ready in under 30 minutes"></textarea>
             </label>
+            <button type="button" class="voice" hidden title="Uses your browser's speech recognition">{MIC_ICON}Speak instead</button>
+            <small class="voice-status" role="status" hidden></small>
             <fieldset><legend>Which meal is it for?</legend>{rows}</fieldset>
             <small class="total" hidden></small>
             <button type="submit">Find recipes</button>
@@ -377,7 +384,7 @@ def _render_generated(state, user, log_date):
             st.rerun()
 
 
-def _render_results(state):
+def _render_results(state, user, log_date):
     if "results" not in state:
         return
     query, results = state["query"], state["results"]
@@ -393,14 +400,15 @@ def _render_results(state):
     if state["widened"]:
         st.caption("Few recipes fit the calorie budget within 5%, so nearby matches are also shown.")
     for recipe in results[: state["visible"]]:
-        _render_recipe(recipe, query)
+        _render_recipe(recipe, query, user, state["slot"], log_date)
     if len(results) > state["visible"] and st.button("Show more", key="finder_show_more"):
         state["visible"] = min(state["visible"] + recipe_finder.RESULTS_SHOWN, len(results))
         st.rerun()
 
 
-def _render_recipe(recipe, query):
-    with st.container(key=f"finder_result_{int(recipe['RecipeId'])}"):
+def _render_recipe(recipe, query, user, slot, log_date):
+    recipe_id = int(recipe["RecipeId"])
+    with st.container(key=f"finder_result_{recipe_id}"):
         st.html(
             '<div style="display:flex;justify-content:space-between;gap:12px;align-items:baseline;">'
             f'<div class="finder-result-name">{escape(str(recipe["Name"]))}</div>'
@@ -409,3 +417,13 @@ def _render_recipe(recipe, query):
             f'P {round(recipe["ProteinContent"])}g · C {round(recipe["CarbohydrateContent"])}g · '
             f'F {round(recipe["FatContent"])}g · {escape(str(recipe.get("RecipeCategory", "")))}</div>'
         )
+        if st.button("Add to diary", key=f"finder_add_recipe_{recipe_id}", icon=":material/post_add:"):
+            # one serving, in whole numbers like the rest of the diary; the amount can be changed there
+            nutrition = [int(round(recipe[column])) for column in
+                         ("Calories", "ProteinContent", "CarbohydrateContent", "FatContent")]
+            db.add_food_entry(user["id"], log_date, slot, str(recipe["Name"]), *nutrition)
+            message = f"Added {recipe['Name']} to {'Snacks' if slot == 'Snack' else slot}."
+            st.session_state["finder_diary_confirmation"] = (slot, message)
+            st.session_state.pop("meal_request", None)
+            st.session_state.pop(STATE_KEY, None)
+            st.rerun()
