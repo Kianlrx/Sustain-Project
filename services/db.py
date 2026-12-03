@@ -312,6 +312,18 @@ def get_daily_food_totals(user_id, start_date, end_date):
     return [{"log_date": day, **totals} for day, totals in days.items()]
 
 
+def get_food_entries_between(user_id, start_date, end_date):
+    """Every food logged in an inclusive ISO date range, with nutrition scaled to the logged quantity."""
+    with get_connection() as conn:
+        rows = conn.execute(
+            "SELECT log_date, meal_slot, food_name, calories, protein_g, carbs_g, fat_g, "
+            "quantity, base_quantity, quantity_unit FROM food_log "
+            "WHERE user_id = ? AND log_date BETWEEN ? AND ? ORDER BY log_date, id",
+            (user_id, start_date, end_date),
+        ).fetchall()
+    return [_food_entry(row, ("log_date", "meal_slot", "food_name")) for row in rows]
+
+
 def _validate_food_quantity(quantity):
     if not math.isfinite(quantity) or quantity <= 0:
         raise ValueError("Quantity must be a positive number.")
