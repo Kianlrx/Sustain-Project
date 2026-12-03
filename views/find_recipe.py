@@ -240,7 +240,12 @@ def _generate(state):
         with st.spinner("Finalizing cooking directions..."):
             recipe = recipe_generator.write_final_steps(recipe, query, reuse_draft=same_ingredients)
     except preference_parser.AIServiceError as error:
-        state.update(generated=None, generate_error=f"Could not make an AI recipe right now. {error}")
+        # say what went wrong and what the user can do instead
+        matches_below = " or pick one of the matches below" if state["results"] else ""
+        state.update(generated=None, generate_error=(
+            f"Could not make an AI recipe right now. {error} "
+            f"Press Generate Custom AI Recipe to try again{matches_below}."
+        ))
         return
     state.update(generated=recipe, generate_error=None, ingredient_substitutes={})
 

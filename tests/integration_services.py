@@ -12,7 +12,7 @@ from urllib.error import URLError
 
 import pandas as pd
 
-from services import db, preference_parser, recipe_search, targets, usda
+from services import db, preference_parser, recipe_generator, recipe_search, recipe_verifier, targets, usda
 
 DAY = "2026-11-20"
 PROFILE = {
@@ -200,6 +200,49 @@ class CravingToRecipesTests(unittest.TestCase):
         # the default filters are broad, so every recipe is still offered
         self.assertEqual(sorted(names), sorted(RECIPES["Name"]))
 
+# what the AI generator sends back for a recipe, before USDA checks it
+AI_ANSWER = {
+    "name": "Lentil Paneer Bowl", "cook_minutes": 25,
+    "ingredients": [
+        {"quantity": "150 g", "name": "lentils", "grams": 150, "usda_name": "lentils raw"},
+        {"quantity": "100 g", "name": "paneer", "grams": 100, "usda_name": "paneer"},
+    ],
+    "instructions": ["Simmer the lentils until tender.", "Stir in the paneer and serve."],
+    "calories": 600, "protein_g": 45, "carbs_g": 60, "fat_g": 18, "fiber_g": 10,
+}
+MEAL_BUDGET = {"calories": 600, "protein_g": 45, "carbs_g": 60, "fat_g": 18}
+# USDA's answer to every search: only the lentils can match it
+LENTILS = json.dumps({"foods": [{"fdcId": 1, "description": "Lentils, raw", "foodNutrients": [
+    {"nutrientId": 1008, "value": 352}, {"nutrientId": 1003, "value": 25},
+]}]}).encode("utf-8")
+
+
+class GeneratedRecipeUsdaTests(unittest.TestCase):
+    """An AI recipe checked by the real verifier and USDA client; only the network is faked."""
+
+    def setUp(self):
+        recipe_verifier.find_options.cache_clear()  # don't reuse USDA answers from other tests
+        no_ai = patch.dict(os.environ, {"GROQ_API_KEY": ""})  # match foods by their words only
+        no_ai.start()
+        self.addCleanup(no_ai.stop)
+        self.recipe = recipe_generator.to_recipe(AI_ANSWER, "Dinner")
+
+    def test_usda_outage_leaves_the_recipe_unverified(self):
+        with patch("services.usda.urlopen", side_effect=TimeoutError):
+            checked = recipe_verifier.verify_recipe(self.recipe, MEAL_BUDGET)
+        check = checked["Verification"]
+        self.assertEqual((check["status"], check["label"], checked["Verified"]), ("unverified", "Not verified", False))
+        self.assertIn("USDA could not be reached", check["reason"])
+        self.assertEqual(checked["Calories"], 600)  # the AI's estimate is kept, not shown as USDA's
+
+    def test_unmatched_ingredient_is_flagged_and_keeps_the_recipe_unverified(self):
+        with patch("services.usda.urlopen", side_effect=lambda *args, **kwargs: io.BytesIO(LENTILS)):
+            checked = recipe_verifier.verify_recipe(self.recipe, MEAL_BUDGET)
+        check = checked["Verification"]
+        self.assertEqual((check["status"], checked["Verified"]), ("unverified", False))
+        self.assertEqual(check["reason"], "No USDA match for paneer, so this uses the AI's estimate.")
+        self.assertEqual([row["usda_food"] for row in check["ingredients"]], ["Lentils, raw", "No match"])
+        self.assertEqual(recipe_verifier.diary_ingredients(checked)[1], ["paneer"])  # can't be logged either
 
 if __name__ == "__main__":
     unittest.main()
