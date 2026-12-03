@@ -56,10 +56,6 @@ jobs:
           name: test-reports
           path: reports/
 
-
-
-
-
       - name: Check coverage
         # fails the run if coverage drops below this percentage
-        run: coverage report --fail-under=80
+        run: coverage report --fail-under=95
