@@ -111,6 +111,17 @@ and validates the file, then caches it in `data/recipes.db` for subsequent searc
 To use a newer catalog, set the new download URL and remove the previous local copy
 after stopping the app.
 
+## Deployment
+
+The app is deployed on Streamlit Community Cloud from the `main` branch at https://sustain-app.streamlit.app/ and updates automatically when `main` changes. Its keys are stored in the app's **Settings → Secrets**, never in the code. To run the app locally, put the same keys in `.streamlit/secrets.toml`, which is in `.gitignore`:
+
+```toml
+DATABASE_URL = "postgresql://..."     # Supabase connection string
+GROQ_API_KEY = "..."                  # AI cravings and recipes
+USDA_API_KEY = "..."                  # USDA FoodData Central
+RECIPE_DATABASE_URL = "https://..."   # recipe catalog in Supabase Storage
+```
+
 ## Run tests
 
 With the virtual environment activated, run:

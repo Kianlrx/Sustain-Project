@@ -7,10 +7,13 @@ import re
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
+from streamlit import secrets
+from streamlit.errors import StreamlitSecretNotFoundError
 
 
 API_URL = "https://api.nal.usda.gov/fdc/v1/foods/search"
 MAX_QUERY_LENGTH = 100
+DEMO_KEY = "DEMO_KEY"  # USDA's shared key with low rate limits, used when no key is set
 # The branded CHILLI POWDER record reports 7,500 kcal per 100 g.
 BLOCKED_FDC_IDS = frozenset({"1958531"})
 NUTRIENT_IDS = {
@@ -102,6 +105,15 @@ def parse_food(food):
         "nutrients": _food_nutrients(food),
     }
 
+def get_api_key():
+    """USDA_API_KEY from the environment or Streamlit secrets, or else USDA's demo key."""
+    key = os.environ.get("USDA_API_KEY")
+    if key is None:
+        try:
+            key = secrets.get("USDA_API_KEY")
+        except StreamlitSecretNotFoundError:
+            pass
+    return (key.strip() if isinstance(key, str) else "") or DEMO_KEY
 
 def search_foods(query, page_size=25, timeout=10, data_types=None):
     """Search USDA FoodData Central for foods matching a validated query."""
@@ -112,9 +124,8 @@ def search_foods(query, page_size=25, timeout=10, data_types=None):
 def search_raw_foods(query, page_size=25, timeout=10, data_types=None):
     """Search USDA FoodData Central and return its food results as they come."""
     query = normalize_food_query(query)
-    api_key = os.environ.get("USDA_API_KEY", "PDC6KmT8nFtzmp8HjqTmRp8tJkJMGt9qdKfkC7HP").strip() or "PDC6KmT8nFtzmp8HjqTmRp8tJkJMGt9qdKfkC7HP"
     parameters = {
-        "api_key": api_key,
+        "api_key": get_api_key(),
         "query": query,
         "pageSize": max(1, min(int(page_size), 50)),
     }
