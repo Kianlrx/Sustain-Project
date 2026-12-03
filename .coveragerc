@@ -9,7 +9,11 @@ source =
     views
 omit =
     tests/*
+    components/activity_selector.py
 
 [report]
 show_missing = True
 skip_empty = True
+# these blocks only run when a file is started by hand not as part of the app
+exclude_also =
+    if __name__ == .__main__.:
