@@ -245,11 +245,11 @@ class GenerateTests(unittest.TestCase):
             recipe = recipe_generator.generate_recipe("chickpeas", "Dinner", BUDGET, vegan_query())
         self.assertEqual(recipe["Name"], "Chickpea Curry")
 
-    def test_recipe_timeout_is_not_retried(self, urlopen, sleep):
+    def test_recipe_timeout_is_retried_once(self, urlopen, sleep):
         urlopen.side_effect = TimeoutError
         with self.assertRaises(AIServiceError):
             recipe_generator.generate_recipe("chickpeas", "Dinner", BUDGET, vegan_query())
-        urlopen.assert_called_once()
+        self.assertEqual(urlopen.call_count, 2)
         self.assertEqual(urlopen.call_args.kwargs["timeout"], recipe_generator.TIMEOUT_SECONDS)
 
     def test_needs_api_key(self, urlopen, sleep):

@@ -277,6 +277,12 @@ def missing_cooking_steps(recipe):
             missing.append(part)
     return missing
 
+def _can_retry(error):
+    """A timeout or an answer that isn't valid JSON gets one more try. Groq refusing the
+    request (wrong key, rate limit or server error) is not retried."""
+    cause = error.__cause__
+    # Groq answers 400 when the model's JSON doesn't match the schema
+    return not isinstance(cause, HTTPError) or cause.code == 400
 
 def write_final_steps(recipe, query, *, reuse_draft=False):
     """Assign finalized amounts to the method, rewriting the directions when needed."""
@@ -319,6 +325,7 @@ def write_final_steps(recipe, query, *, reuse_draft=False):
         "where it cooks. For poultry, include the cooking action and a thermometer reading of 165°F (74°C) "
         "in the same step."
     )
+    retried = False
     for attempt in range(1, MAX_ATTEMPTS + 1):
         try:
             answer = preference_parser.ask_model(
@@ -326,9 +333,10 @@ def write_final_steps(recipe, query, *, reuse_draft=False):
                 TIMEOUT_SECONDS, MAX_TOKENS, attempts=1,
             )
         except AIServiceError as error:
-            if not isinstance(error.__cause__, HTTPError) or error.__cause__.code != 400 or attempt == MAX_ATTEMPTS:
+            if retried or attempt == MAX_ATTEMPTS or not _can_retry(error):
                 raise
-            logger.warning("AI service rejected final recipe instructions on attempt %s: %s", attempt, error)
+            retried = True
+            logger.warning("AI service failed on the cooking directions (%s), trying once more", error)
             context["revise"] = "Return the requested JSON object with a direction and ingredient_ids for every step."
             continue
         try:
@@ -466,6 +474,7 @@ def suggest_substitutes(recipe, index, budget, query):
 def generate_recipe(craving, slot, budget, query):
     """Ask the AI for a recipe that fits. Raises AIServiceError if it cannot give a safe one."""
     prompt = build_prompt(craving, slot, budget, query)
+    retried = False
     for attempt in range(1, MAX_ATTEMPTS + 1):
         try:
             raw = preference_parser.ask_model(
@@ -473,12 +482,10 @@ def generate_recipe(craving, slot, budget, query):
             )
             recipe = to_recipe(raw, slot)
         except AIServiceError as error:
-            # Retrying an invalid draft can help. A failed connection has already used its time budget.
-            cause = error.__cause__
-            if (attempt == MAX_ATTEMPTS or not preference_parser.get_api_key()
-                    or (isinstance(cause, OSError) and getattr(cause, "code", None) != 400)):
+            if retried or attempt == MAX_ATTEMPTS or not preference_parser.get_api_key() or not _can_retry(error):
                 raise
-            logger.warning("AI recipe failed (%s), attempt %s", error, attempt)
+            retried = True
+            logger.warning("AI recipe failed (%s), trying once more", error)
             prompt += f"\nRevise your answer. {error}"
             continue
         broken = rule_breaks(recipe, query)
