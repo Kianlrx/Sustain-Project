@@ -149,7 +149,7 @@ def recipe(recipe_id, name, parts, keywords, cook_time="PT20M"):
         "RecipeIngredientQuantities": ["1"] * len(parts), "RecipeInstructions": ["Mix it."],
         "DatePublished": pd.Timestamp("2020-01-01", tz="UTC"), "Calories": 400.0,
         "ProteinContent": 20.0, "CarbohydrateContent": 40.0, "FatContent": 10.0,
-        "FiberContent": 5.0, "CholesterolContent": 0.0, "CookTime": cook_time,
+        "FiberContent": 5.0, "CholesterolContent": 0.0
     }
 
 
