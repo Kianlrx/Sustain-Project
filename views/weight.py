@@ -9,7 +9,7 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
-from services import db, targets as targets_service
+from services import db, targets as targets_service, weight_progress
 from services.tdee_engine import calculate_tdee
 from services.validation import WEIGHT_MAX_KG, WEIGHT_MIN_KG
 from views.dashboard import _projected_weight
@@ -31,7 +31,7 @@ RANGES ={"7D": 7, "1M": 31, "6M": 183, "1Y": 365, "All": None}
 WEIGHT_CSS = """
 <style>
     .block-container { padding-top: 1.5rem !important; }
-    .st-key-weight_form, .st-key-weight_history {
+    .st-key-weight_form, .st-key-weight_history, .st-key-weight_progress {
         padding: 20px 24px;
         border: 1px solid var(--sustain-border);
         border-radius: 16px;
@@ -55,7 +55,7 @@ WEIGHT_CSS = """
         background: var(--sustain-hover);
         color: var(--sustain-text);
     }
-    .st-key-weight_form { margin-bottom: 1.1rem; }
+    .st-key-weight_form, .st-key-weight_progress { margin-bottom: 1.1rem; }
     .st-key-weight_history { width: 100%; }
     .wt-history-heading {
         display:flex;
@@ -391,6 +391,42 @@ def _long_date(iso):
     return date.fromisoformat(iso).strftime("%a, %b %d, %Y").replace(" 0", " ")
 
 
+def _render_progress(user, entries, expected_by_date, targets, unit, factor):
+    # compares the average trend with the expected rate and gives advice
+    # the trend as the 1M chart draws it, so a change in the last month shows up
+    trend = trend_line(entries, weight_progress.TREND_WINDOW_DAYS)
+    progress = weight_progress.check_progress(entries, trend, expected_by_date)
+    label, color = weight_progress.STATUS_BADGES[progress["status"]]
+    with st.container(key="weight_progress"):
+        st.markdown('<p class="wt-h">Progress check</p>', unsafe_allow_html=True)
+        st.badge(label, color=color)
+        st.markdown(escape(weight_progress.headline(progress, unit, factor)))
+        if progress["status"] in ("behind", "ahead"):
+            end = date.today()
+            start = end - timedelta(days=weight_progress.FOOD_DAYS - 1)
+            foods = db.get_food_entries_between(user["id"], start.isoformat(), end.isoformat())
+            summary = weight_progress.summarize_food(foods, targets["calories"])
+        if progress["status"] == "ahead":
+            # losing too fast: say if the food log shows eating well under target
+            note = weight_progress.under_eating_note(summary)
+            if note:
+                st.markdown(escape(note))
+                st.caption(f"Based on your food log from the last {weight_progress.FOOD_DAYS} days.")
+        if progress["status"] == "behind":
+            with st.spinner("Looking at your food log..."):
+                tips, by_ai = weight_progress.food_tips(summary)
+            st.markdown("\n".join(f"- {escape(tip)}" for tip in tips))
+            st.caption(
+                f"Based on your food log from the last {weight_progress.FOOD_DAYS} days"
+                + (", with tips written by AI." if by_ai else ".")
+            )
+        if progress["weigh_ins"]:
+            st.caption(
+                f"Trend measured from {progress['weigh_ins']} weigh-ins over the last "
+                f"{progress['days']} days."
+            )
+
+
 def render_weight_page():
     user = st.session_state.user
     profile = db.get_profile(user["id"])
@@ -588,6 +624,7 @@ def render_weight_page():
             )
         )
         st.markdown(f'<div class="wt-kpis">{cards}</div>', unsafe_allow_html=True)
+        _render_progress(user, entries, expected_by_date, targets, unit, factor)
 
     with st.container(key="weight_history"):
         st.markdown(

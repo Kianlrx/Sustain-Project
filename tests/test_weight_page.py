@@ -67,6 +67,39 @@ class WeightPageTests(unittest.TestCase):
         self.assertIn("Felt bloated", texts)
         self.assertIn("10 logged weigh-ins", " ".join(texts))
 
+    def test_progress_check_compares_the_trend_with_the_plan(self):
+        texts = " ".join(self.texts(self.open_page()))
+        self.assertIn("Progress check", texts)
+        self.assertIn("Trend measured from 10 weigh-ins over the last 27 days.", texts)
+
+    @patch("views.weight.weight_progress.food_tips", return_value=(["Skip the evening cookies."], True))
+    @patch("views.weight.weight_progress.check_progress", return_value={
+        "status": "behind", "weigh_ins": 10, "days": 27,
+        "actual_kg_per_week": 0.0, "expected_kg_per_week": -0.5,
+    })
+    def test_behind_plan_shows_tips_from_the_food_log(self, _check, tips):
+        day = (TODAY - timedelta(days=1)).isoformat()
+        db.add_food_entry(self.user["id"], day, "Snack", "Cookies", 300, 3, 40, 14)
+        texts = " ".join(self.texts(self.open_page()))
+        self.assertIn("your plan expects losing 0.5 kg a week", texts)
+        self.assertIn("- Skip the evening cookies.", texts)
+        self.assertIn("with tips written by AI", texts)
+        summary = tips.call_args.args[0]
+        self.assertEqual(summary["top_snacks"], ["cookies"])
+
+    @patch("views.weight.weight_progress.check_progress", return_value={
+        "status": "ahead", "weigh_ins": 10, "days": 27, "extra_kcal": 300,
+        "actual_kg_per_week": -1.2, "expected_kg_per_week": -0.4,
+    })
+    def test_losing_too_fast_says_the_diet_is_not_followed(self, _check):
+        day = (TODAY - timedelta(days=1)).isoformat()
+        db.add_food_entry(self.user["id"], day, "Lunch", "Rice cakes", 120, 3, 25, 1)
+        texts = " ".join(self.texts(self.open_page()))
+        self.assertIn("about 300 kcal more a day", texts)
+        self.assertIn("about 120 kcal a day", texts)
+        self.assertIn("120 kcal a day", texts)
+        self.assertIn("not following your diet", texts)
+
     def test_logging_a_weight_saves_it_and_shows_a_message_for_five_seconds(self):
         app = self.open_page()
         app.number_input[0].set_value(74.0)
