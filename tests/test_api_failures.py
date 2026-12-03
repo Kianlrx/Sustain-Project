@@ -1,6 +1,8 @@
 # Unit tests (black-box) for the API Failure Handling & Fallbacks stories.
 # Story 1: the AI is asked once more when it times out or sends back something that
 # isn't valid JSON, and the user is told what they can do if that fails too.
+# Story 2: a recipe USDA couldn't check is never shown as verified (the checking itself
+# is tested in integration_services.py).
 import json
 import os
 import tempfile
@@ -139,6 +141,24 @@ class FailurePageTests(unittest.TestCase):
         self.assertIn("AI recipe for you", [heading.value for heading in self.app.subheader])
         self.assertEqual(len(self.app.warning), 0)
 
+    def test_recipe_usda_could_not_check_is_not_shown_as_verified(self, _filters):
+        reason = "No USDA match for lentils, so this uses the AI's estimate."
+        unchecked = dict(AI_RECIPE, Verification={
+            "status": "unverified", "label": "Not verified", "reason": reason,
+            "ingredients": [{"ingredient": "lentils", "grams": 170, "usda_food": "No match",
+                             "calories": None, "nutrients": None}],
+            "ai_estimate": {"calories": 600.0, "protein_g": 45.0, "carbs_g": 60.0, "fat_g": 18.0},
+        })
+        with patch("services.recipe_generator.generate_recipe", return_value=AI_RECIPE), \
+                patch("services.recipe_verifier.verify_recipe", return_value=unchecked), \
+                patch("services.recipe_generator.write_final_steps", side_effect=lambda recipe, *args, **kwargs: recipe):
+            self.search()
+        badges = [text.value for text in self.app.markdown if "-badge[" in text.value]
+        self.assertEqual(len(badges), 1)
+        self.assertIn("Not verified", badges[0])
+        self.assertNotIn("green-badge", badges[0])
+        self.assertIn(reason, [caption.value for caption in self.app.caption])
+        self.assertIn("No match", [text.value for text in self.app.text])  # the ingredient is flagged
 
 if __name__ == "__main__":
     unittest.main()
