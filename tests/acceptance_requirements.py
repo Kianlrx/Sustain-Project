@@ -19,7 +19,7 @@ from unittest.mock import patch
 import pandas as pd
 from streamlit.testing.v1 import AppTest
 
-from services import db, preference_parser, recipe_search, targets
+from services import db, preference_parser, recipe_finder, recipe_search, targets
 from services.tdee_engine import calculate_bmr
 from integration_services import PROFILE, recipe
 
@@ -144,8 +144,9 @@ class SpeedTests(DatabaseTestCase):
         parser = preference_parser
         # white-box: worst case when Groq never answers = every attempt timing out,
         # plus the waits between attempts and between calls
+        # (when Groq is busy, it can ask the app to wait up to MAX_RETRY_AFTER seconds between attempts)
         worst = (parser.MAX_ATTEMPTS * (parser.TIMEOUT_SECONDS + parser.SECONDS_BETWEEN_CALLS)
-                 + sum(2 ** attempt for attempt in range(1, parser.MAX_ATTEMPTS)))
+                 + sum(max(2 ** attempt, parser.MAX_RETRY_AFTER) for attempt in range(1, parser.MAX_ATTEMPTS)))
         report("NFR-5 longest possible AI wait", worst, AI_MAX_WAIT_S, "s")
         self.assertLessEqual(worst, AI_MAX_WAIT_S)
 
@@ -155,6 +156,19 @@ class SpeedTests(DatabaseTestCase):
         urlopen.assert_not_called()
         self.assertLess(seconds, INSTANT_S)
 
+    def test_nfr15_find_a_recipe_search_is_instant_on_20000_recipes(self):
+        # searched the way Find a Recipe does it: closest to the meal's calories first, with a
+        # cooking-time limit. White-box: cooking time is worked out in Python for every recipe
+        # in range and the closest-first order can't use an index, so this is slower than NFR-2
+        def search():
+            return recipe_search.find_recipes(
+                calories=(300, 700), near_calories=500, max_cook_minutes=31.5, low_fat=True,
+                skill="Beginner", limit=recipe_finder.POOL_SIZE, db_path=self.recipes_db,
+            )
+        seconds = average_seconds(search, 20)
+        report("NFR-15 Find a Recipe search", seconds * 1000, INSTANT_S * 1000, "ms")
+        self.assertLess(seconds, INSTANT_S)
+        self.assertEqual(len(search()), recipe_finder.POOL_SIZE)
 
 class LoadingTimeTests(DatabaseTestCase):
     def page_load_seconds(self, make_app):
@@ -182,6 +196,7 @@ class LoadingTimeTests(DatabaseTestCase):
         for module, function in [("views.diary", "render_diary_page"),
                                  ("views.dashboard", "render_dashboard_page"),
                                  ("views.weight", "render_weight_page"),
+                                 ("views.insights", "render_insights_page"),
                                  ("views.settings", "render_settings_page")]:
             with self.subTest(page=module):
                 seconds = self.page_load_seconds(lambda: self.page(module, function))
@@ -257,6 +272,11 @@ class AccuracyTests(DatabaseTestCase):
         self.assertIn(filters["meal_category"], preference_parser.MEAL_CATEGORIES)
         minutes = filters["max_cook_minutes"]
         self.assertTrue(minutes is None or (type(minutes) is int and 0 < minutes <= 24 * 60))
+        for key in preference_parser.BOOLEAN_PREFERENCES:  # low effort, high protein, low carb, low fat
+            self.assertIs(type(filters[key]), bool)
+        for key in preference_parser.NUTRITION_TARGETS:  # calories and grams per serving
+            value = filters[key]
+            self.assertTrue(value is None or (type(value) in (int, float) and 0 <= value <= 100_000))
 
 
 class MemoryTests(DatabaseTestCase):
