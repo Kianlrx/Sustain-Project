@@ -26,3 +26,6 @@ small { color: var(--sustain-secondary); }
 @media (max-width: 400px) {
     .slot { grid-template-columns: minmax(0,1fr) 25px 2.25rem 25px 4rem; gap: .2rem; }
 }
+.voice { justify-self: start; }
+.voice svg { vertical-align: -3px; margin-right: .35rem; }
+.voice.listening { color: var(--sustain-accent); border-color: var(--sustain-accent); }

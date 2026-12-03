@@ -33,6 +33,35 @@ export default function ({ parentElement, data, setTriggerValue }) {
         }
     }
 
+        // Voice input: the browser turns speech into text (Chrome and Edge support this)
+    const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    const voice = form.querySelector(".voice");
+    const status = form.querySelector(".voice-status");
+    voice.hidden = !Recognition;
+    voice.onclick = () => {
+        const recognition = new Recognition();
+        recognition.lang = navigator.language || "en-US";
+        voice.disabled = true;
+        voice.classList.add("listening");
+        status.hidden = false;
+        status.textContent = "Listening...";
+        recognition.onresult = (event) => {
+            prompt.value = event.results[0][0].transcript.trim().slice(0, data.maxLength);
+            status.textContent = "Check the text, then press Find recipes.";
+        };
+        recognition.onerror = (event) => {
+            status.textContent = event.error === "not-allowed"
+                ? "Allow microphone access to use voice input."
+                : "Voice input could not be completed. Please try again.";
+        };
+        recognition.onend = () => {
+            voice.disabled = false;
+            voice.classList.remove("listening");
+            if (status.textContent === "Listening...") status.hidden = true;  // nothing was heard
+        };
+        recognition.start();
+    };
+
     form.onsubmit = (event) => {
         event.preventDefault();
         setTriggerValue("search", { craving: prompt.value, slot: form.elements.meal.value, split });
