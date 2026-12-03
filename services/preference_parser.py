@@ -69,12 +69,12 @@ FILTER_SCHEMA = {
 
 API_URL = "https://api.groq.com/openai/v1/chat/completions"
 MODEL = "openai/gpt-oss-20b"
-TIMEOUT_SECONDS = 15
+TIMEOUT_SECONDS = 10  # with MAX_RETRY_AFTER, keeps the longest wait for the AI under a minute (NFR-5)
 MAX_ATTEMPTS = 3
 # The free plan allows 30 requests a minute, so leave at least 2 seconds between calls.
 SECONDS_BETWEEN_CALLS = 2
 MAX_PROMPT_LENGTH = 500
-MAX_RETRY_AFTER = 20  # longest wait in seconds when Groq asks us to slow down
+MAX_RETRY_AFTER = 10  # longest wait in seconds when Groq asks us to slow down
 
 NUMERIC_TOLERANCE = 0.05
 
