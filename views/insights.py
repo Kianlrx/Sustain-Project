@@ -10,7 +10,7 @@ import streamlit as st
 
 from services import db, targets as targets_service
 from views.dashboard import COLORS
-from views.weight import LB_PER_KG, weight_chart_data, weight_trend_layer
+from views.weight import GREEN, LB_PER_KG, weight_chart_data, weight_trend_layer
 
 
 RANGE_DAYS = {"14D": 14, "1M": 30, "3M": 90, "1Y": 365}
@@ -233,7 +233,7 @@ def _weight_chart(entries, start, end, unit, factor):
     logs["average"] = logs["date"].map(trend.set_index("date")["average"])
     x = _date_axis("date:T", start, end, _date_grain(start, end))
     scale = alt.Scale(zero=False, nice=True, padding=12)
-    weigh_ins = alt.Chart(logs).mark_circle(color=COLORS["protein"], size=55, opacity=1).encode(
+    weigh_ins = alt.Chart(logs).mark_circle(color=GREEN, size=55, opacity=1).encode(
         x=x,
         y=alt.Y("weight:Q", title=f"Weight ({unit})", scale=scale),
         tooltip=[
@@ -242,7 +242,7 @@ def _weight_chart(entries, start, end, unit, factor):
             alt.Tooltip("average:Q", title=f"Fitted trend ({unit})", format=".1f"),
         ],
     )
-    trend_line = weight_trend_layer(trend, (end - start).days + 1, color=COLORS["neat"]).encode(
+    trend_line = weight_trend_layer(trend, (end - start).days + 1).encode(
         x=x, y=alt.Y("average:Q", title=f"Weight ({unit})", scale=scale)
     )
     return (
@@ -380,7 +380,7 @@ def render_insights_page():
     with st.container(border=True, key="insights_weight"):
         st.subheader("Weight trend", anchor=False)
         if visible_weights:
-            st.caption("Blue dots show weigh-ins. The green line shows the fitted trend.")
+            st.caption("Green dots show weigh-ins. The red line shows the fitted trend.")
             st.altair_chart(_weight_chart(weigh_ins, start, end, unit, factor))
         else:
             st.caption("No weigh-ins in this date range.")
